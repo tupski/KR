@@ -20,7 +20,7 @@ import AllNotifications from '@/components/AllNotifications';
 import AnnouncementBanner from '@/components/AnnouncementBanner';
 import ComposeAnnouncement from '@/components/ComposeAnnouncement';
 import { supabase } from '@/lib/customSupabaseClient';
-import { NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
+import { ANNOUNCEMENTS_ENABLED, NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
 import { isFormDirty } from '@/utils/checkAppUpdate';
 import AccountSettings from '@/components/AccountSettings';
 import KalenderLibur from '@/components/KalenderLibur';
@@ -504,8 +504,8 @@ function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Megaphone: hanya admin/superadmin */}
-            {NOTIFICATIONS_ENABLED && (userRole === 'admin' || userRole === 'super_admin') && (
+            {/* Megaphone: hanya super_admin yang dapat membuat pengumuman */}
+            {ANNOUNCEMENTS_ENABLED && isSuperAdmin && (
               <button
                 type="button"
                 onClick={() => setShowCompose(true)}
@@ -581,12 +581,14 @@ function App() {
         </div>
       </header>
 
-      {/* Announcement banner — below sticky header, visible to all */}
-      {NOTIFICATIONS_ENABLED && (
-        <div className="sticky top-[57px] z-40">
+      {/* Announcement banner — below sticky header, visible to all roles */}
+      {ANNOUNCEMENTS_ENABLED && (
+        <div className="sticky top-[57px] z-40 pointer-events-none">
           <AnnouncementBanner />
         </div>
       )}
+
+      {/* Fitur notifikasi dinonaktifkan via NOTIFICATIONS_ENABLED = false (tidak dihapus) */}
 
       {NOTIFICATIONS_ENABLED && (
         <NotificationsInbox
@@ -599,7 +601,7 @@ function App() {
         <AllNotifications open={showAllNotifications} onOpenChange={setShowAllNotifications} />
       )}
       <AccountSettings open={showAccountSettings} onOpenChange={setShowAccountSettings} />
-      {NOTIFICATIONS_ENABLED && <ComposeAnnouncement open={showCompose} onOpenChange={setShowCompose} />}
+      {ANNOUNCEMENTS_ENABLED && isSuperAdmin && <ComposeAnnouncement open={showCompose} onOpenChange={setShowCompose} />}
       <KalenderLibur open={showKalender} onOpenChange={setShowKalender} showTagihan={userRole === 'admin' || userRole === 'super_admin'} />
 
       <AlertDialog open={showLogoutConfirm} onOpenChange={setShowLogoutConfirm}>

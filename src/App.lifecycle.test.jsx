@@ -74,6 +74,7 @@ vi.mock('@/hooks/usePageVisibility', () => ({
 
 vi.mock('@/config/featureFlags', () => ({
   NOTIFICATIONS_ENABLED: false,
+  ANNOUNCEMENTS_ENABLED: true,
 }));
 
 // framer-motion stub — real lib is unnecessary for lifecycle assertions.

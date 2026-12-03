@@ -1,15 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Megaphone, X } from 'lucide-react';
 import { supabase } from '@/lib/customSupabaseClient';
-import { NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
-import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { ANNOUNCEMENTS_ENABLED } from '@/config/featureFlags';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 
 /**
  * AnnouncementBanner
- * Menampilkan pengumuman aktif terbaru di bagian atas layar.
- * - Satu banner per waktu (pengumuman paling baru)
- * - Bisa ditutup; state disimpan di sessionStorage (muncul lagi saat reload)
+ * Menampilkan pengumuman aktif terbaru di bagian atas layar untuk semua role.
+ * - Desain responsif (mobile-first reflow, tablet, desktop) tanpa mengganggu aktivitas
+ * - Bisa di-dismiss dengan target sentuh >= 44x44px (state disimpan di sessionStorage)
+ * - Teks panjang diringkas rapi & dapat dibuka penuh melalui modal saat di-tap
  */
 const AnnouncementBanner = () => {
   const [announcement, setAnnouncement] = useState(null);
@@ -17,7 +24,7 @@ const AnnouncementBanner = () => {
   const [showFullModal, setShowFullModal] = useState(false);
 
   const fetchAnnouncement = useCallback(async () => {
-    if (!NOTIFICATIONS_ENABLED) return;
+    if (!ANNOUNCEMENTS_ENABLED) return;
     const { data, error } = await supabase
       .from('notifications')
       .select('id, title, body, created_at')
@@ -25,22 +32,17 @@ const AnnouncementBanner = () => {
       .eq('audience_role', 'all')
       .order('created_at', { ascending: false })
       .limit(1)
-      .single();
+      .maybeSingle();
 
     if (error || !data) return;
 
-    // Cek apakah sudah di-dismiss untuk notif ini di session ini
     const dismissedId = sessionStorage.getItem('kr_dismissed_announcement');
-    if (dismissedId === String(data.id)) {
-      setDismissed(true);
-    } else {
-      setDismissed(false);
-    }
+    setDismissed(dismissedId === String(data.id));
     setAnnouncement(data);
   }, []);
 
   useEffect(() => {
-    if (!NOTIFICATIONS_ENABLED) return undefined;
+    if (!ANNOUNCEMENTS_ENABLED) return undefined;
     fetchAnnouncement();
 
     const channel = supabase
@@ -61,18 +63,19 @@ const AnnouncementBanner = () => {
     return () => supabase.removeChannel(channel);
   }, [fetchAnnouncement]);
 
-  const handleDismiss = () => {
+  const handleDismiss = (e) => {
+    e.stopPropagation();
     if (announcement) {
       sessionStorage.setItem('kr_dismissed_announcement', String(announcement.id));
     }
     setDismissed(true);
   };
 
-  const show = announcement && !dismissed;
+  if (!ANNOUNCEMENTS_ENABLED) return null;
 
-  // Hitung jumlah baris (estimasi: ~60 karakter per baris pada ukuran sm)
-  const bodyLineCount = Math.ceil((announcement?.body?.length || 0) / 60);
-  const isTruncated = bodyLineCount > 4;
+  const show = Boolean(announcement && !dismissed);
+  const bodyText = announcement?.body || '';
+  const isLongText = bodyText.length > 90 || bodyText.includes('\n');
 
   return (
     <>
@@ -80,50 +83,82 @@ const AnnouncementBanner = () => {
         {show && (
           <motion.div
             key={announcement.id}
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.25, ease: 'easeInOut' }}
-            className="overflow-hidden"
+            initial={{ height: 0, opacity: 0, y: -6 }}
+            animate={{ height: 'auto', opacity: 1, y: 0 }}
+            exit={{ height: 0, opacity: 0, y: -6 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="overflow-hidden px-3 pt-2 sm:px-4 md:px-6"
           >
-            <div className="flex items-start gap-3 bg-amber-400 px-4 py-3 text-amber-950">
-              <Megaphone className="mt-0.5 h-4 w-4 flex-shrink-0" />
-              <div className="min-w-0 flex-1">
-                {announcement.title && (
-                  <span className="mr-2 font-bold">{announcement.title}:</span>
-                )}
-                <span className={`text-sm leading-snug ${isTruncated ? 'line-clamp-4' : ''}`}>
-                  {announcement.body}
-                </span>
-                {isTruncated && (
-                  <Dialog open={showFullModal} onOpenChange={setShowFullModal}>
-                    <DialogTrigger asChild>
-                      <button className="mt-1 text-xs font-semibold text-amber-900 hover:text-amber-800 underline">
-                        Selengkapnya
-                      </button>
-                    </DialogTrigger>
-                    <DialogContent className="max-w-md rounded-2xl">
-                      <DialogHeader>
-                        <DialogTitle>{announcement.title || 'Pengumuman'}</DialogTitle>
-                      </DialogHeader>
-                      <div className="py-4">
-                        <p className="text-sm text-slate-700 whitespace-pre-wrap">{announcement.body}</p>
-                      </div>
-                    </DialogContent>
-                  </Dialog>
-                )}
+            <div
+              role="region"
+              aria-label="Pengumuman"
+              className="pointer-events-auto mx-auto flex w-full max-w-5xl items-center gap-2.5 rounded-2xl border border-amber-300/90 bg-amber-50/95 px-3 py-2 text-amber-950 shadow-md backdrop-blur-md sm:gap-3 sm:px-4 sm:py-2.5"
+            >
+              {/* Ikon */}
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-400/30 text-amber-900 sm:h-9 sm:w-9">
+                <Megaphone className="h-4 w-4 sm:h-[18px] sm:w-[18px]" aria-hidden="true" />
               </div>
+
+              {/* Konten — tap untuk baca detail jika panjang */}
               <button
+                type="button"
+                onClick={() => setShowFullModal(true)}
+                className="min-w-0 flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-lg py-0.5 active:opacity-80 transition-opacity"
+              >
+                <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
+                  {announcement.title && (
+                    <span className="shrink-0 text-xs font-bold tracking-tight text-amber-950 sm:text-sm">
+                      {announcement.title}
+                    </span>
+                  )}
+                  <p className="min-w-0 break-words text-xs leading-snug text-amber-900/90 line-clamp-2 sm:text-sm sm:line-clamp-2">
+                    {bodyText}
+                  </p>
+                </div>
+                {isLongText && (
+                  <span className="mt-0.5 inline-block text-[11px] font-semibold text-amber-800 underline underline-offset-2 sm:text-xs">
+                    Baca selengkapnya
+                  </span>
+                )}
+              </button>
+
+              {/* Tombol Dismiss >= 44x44px tap target */}
+              <button
+                type="button"
                 onClick={handleDismiss}
                 aria-label="Tutup pengumuman"
-                className="ml-2 flex-shrink-0 rounded-full p-0.5 hover:bg-amber-300 transition"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-amber-900/80 transition hover:bg-amber-200/70 hover:text-amber-950 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
               </button>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Modal detail pengumuman */}
+      {announcement && (
+        <Dialog open={showFullModal} onOpenChange={setShowFullModal}>
+          <DialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-2xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-amber-950">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                  <Megaphone className="h-4 w-4" />
+                </span>
+                <span className="break-words">{announcement.title || 'Pengumuman'}</span>
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Detail pengumuman lengkap
+              </DialogDescription>
+            </DialogHeader>
+            <div className="max-h-[60vh] overflow-y-auto py-2">
+              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
+                {announcement.body}
+              </p>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   );
 };

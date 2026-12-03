@@ -1,7 +1,8 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { supabase } from '@/lib/customSupabaseClient';
+import { getHolidaysForYear } from '@/utils/holidayService';
 
 const NAMA_BULAN = [
   'Januari','Februari','Maret','April','Mei','Juni',
@@ -27,36 +28,27 @@ const KalenderLibur = ({ open, onOpenChange, showTagihan = false }) => {
   const [pickerMode, setPickerMode] = useState('calendar');
   const [tagihanList, setTagihanList] = useState([]);
 
-  // Cache libur per tahun: { 2026: { "2026-01-01": "Nama Libur", ... }, ... }
-  const liburCache = useRef({});
   const [liburMap, setLiburMap] = useState({});
   const [liburLoading, setLiburLoading] = useState(false);
 
-  // Fetch data libur dari API saat viewYear berubah atau dialog dibuka
+  // Ambil data libur dari DB (sync API maks 2 tahun & update per 1 tahun)
   useEffect(() => {
     if (!open) return;
-    if (liburCache.current[viewYear]) {
-      setLiburMap(liburCache.current[viewYear]);
-      return;
-    }
+    let active = true;
     setLiburLoading(true);
-    fetch(`https://tanggalmerah.upset.dev/api/holidays?year=${viewYear}`)
-      .then(r => r.json())
-      .then(data => {
-        // data.data: Array<{ date: "YYYY-MM-DD", day: string, name: string, type: "holiday"|"leave" }>
-        const map = {};
-        (data?.data || []).forEach(item => {
-          if (item.date && item.name) map[item.date] = item.name;
-        });
-        liburCache.current[viewYear] = map;
-        setLiburMap(map);
+    getHolidaysForYear(viewYear)
+      .then((map) => {
+        if (active) setLiburMap(map || {});
       })
       .catch(() => {
-        // Fallback: cache kosong supaya tidak retry terus
-        liburCache.current[viewYear] = {};
-        setLiburMap({});
+        if (active) setLiburMap({});
       })
-      .finally(() => setLiburLoading(false));
+      .finally(() => {
+        if (active) setLiburLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [open, viewYear]);
 
   // Fetch tagihan unpaid saat dialog dibuka — hanya untuk admin/super_admin

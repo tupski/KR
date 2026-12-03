@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { getHolidaysForYears } from '@/utils/holidayService';
 
 const NAMA_HARI = ['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
 const NAMA_BULAN = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
@@ -112,6 +113,7 @@ export function useDayInfo() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const today = new Date();
     const tomorrow = new Date(today);
     tomorrow.setDate(today.getDate() + 1);
@@ -122,61 +124,61 @@ export function useDayInfo() {
     const isTomWeekend = tomDow === 0 || tomDow === 5 || tomDow === 6;
 
     const todayY = today.getFullYear();
-    const todayM = today.getMonth() + 1;
-    const todayD = today.getDate();
-    const tomY = tomorrow.getFullYear();
-    const tomM = tomorrow.getMonth() + 1;
-    const tomD = tomorrow.getDate();
-
-    // Fetch hari ini, besok, dan bulan ini + bulan depan (untuk libur panjang)
     const nextMonth = new Date(today);
     nextMonth.setMonth(today.getMonth() + 1);
+    const nextMonthY = nextMonth.getFullYear();
 
-    const todayDateStr = `${todayY}-${String(todayM).padStart(2,'0')}-${String(todayD).padStart(2,'0')}`;
-    const tomDateStr = `${tomY}-${String(tomM).padStart(2,'0')}-${String(tomD).padStart(2,'0')}`;
+    const todayDateStr = toKey(today);
+    const tomDateStr = toKey(tomorrow);
 
-    Promise.all([
-      fetch(`https://tanggalmerah.upset.dev/api/check?date=${todayDateStr}`).then(r => r.json()).catch(() => null),
-      fetch(`https://tanggalmerah.upset.dev/api/check?date=${tomDateStr}`).then(r => r.json()).catch(() => null),
-      fetch(`https://tanggalmerah.upset.dev/api/holidays?year=${todayY}&month=${todayM}`).then(r => r.json()).catch(() => []),
-      fetch(`https://tanggalmerah.upset.dev/api/holidays?year=${nextMonth.getFullYear()}&month=${nextMonth.getMonth()+1}`).then(r => r.json()).catch(() => []),
-    ]).then(([todayData, tomorrowData, thisMonthData, nextMonthData]) => {
-      // Today
-      const todayIsHoliday = todayData?.data?.is_holiday === true;
-      const todayHolidayName = todayIsHoliday
-        ? todayData?.data?.holidays?.[0]?.name || 'Libur Nasional'
-        : null;
+    getHolidaysForYears([todayY, tomorrow.getFullYear(), nextMonthY])
+      .then((holidayMap) => {
+        if (!active) return;
 
-      setTodayInfo({
-        isHoliday: todayIsHoliday,
-        holidayName: todayHolidayName,
-        isWeekend,
-        dayName: NAMA_HARI[dow],
-        dateLabel: formatTanggalIndo(today),
+        const todayHolidayName = holidayMap[todayDateStr] || null;
+        setTodayInfo({
+          isHoliday: Boolean(todayHolidayName),
+          holidayName: todayHolidayName,
+          isWeekend,
+          dayName: NAMA_HARI[dow],
+          dateLabel: formatTanggalIndo(today),
+        });
+
+        const tomHolidayName = holidayMap[tomDateStr] || null;
+        setTomorrowInfo({
+          isHoliday: Boolean(tomHolidayName),
+          holidayName: tomHolidayName,
+          isWeekend: isTomWeekend,
+          dateLabel: formatTanggalIndo(tomorrow),
+        });
+
+        const lh = detectLongHoliday(holidayMap, today);
+        setLongHoliday(lh);
+      })
+      .catch(() => {
+        if (!active) return;
+        setTodayInfo({
+          isHoliday: false,
+          holidayName: null,
+          isWeekend,
+          dayName: NAMA_HARI[dow],
+          dateLabel: formatTanggalIndo(today),
+        });
+        setTomorrowInfo({
+          isHoliday: false,
+          holidayName: null,
+          isWeekend: isTomWeekend,
+          dateLabel: formatTanggalIndo(tomorrow),
+        });
+        setLongHoliday(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
 
-      // Tomorrow
-      const tomIsHoliday = tomorrowData?.data?.is_holiday === true;
-      const tomHolidayName = tomIsHoliday
-        ? tomorrowData?.data?.holidays?.[0]?.name || 'Libur Nasional'
-        : null;
-
-      setTomorrowInfo({
-        isHoliday: tomIsHoliday,
-        holidayName: tomHolidayName,
-        isWeekend: isTomWeekend,
-        dateLabel: formatTanggalIndo(tomorrow),
-      });
-
-      // Build holiday map for long holiday detection
-      const holidayMap = {};
-      const allMonthData = [...(Array.isArray(thisMonthData?.data) ? thisMonthData.data : []), ...(Array.isArray(nextMonthData?.data) ? nextMonthData.data : [])];
-      allMonthData.forEach(item => { if (item.date && item.name) holidayMap[item.date] = item.name; });
-
-      // Detect long holiday
-      const lh = detectLongHoliday(holidayMap, today);
-      setLongHoliday(lh);
-    }).finally(() => setLoading(false));
+    return () => {
+      active = false;
+    };
   }, []);
 
   return { todayInfo, tomorrowInfo, longHoliday, loading };

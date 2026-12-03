@@ -5,23 +5,24 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
-import { NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
+import { ANNOUNCEMENTS_ENABLED } from '@/config/featureFlags';
 
 /**
  * ComposeAnnouncement
- * Modal untuk admin/super_admin membuat pengumuman global.
+ * Modal khusus super_admin untuk membuat pengumuman global.
  * Pengumuman disimpan ke tabel `notifications` dengan:
  *   type = 'announcement', audience_role = 'all'
  */
 const ComposeAnnouncement = ({ open, onOpenChange }) => {
-  const { session } = useAuth();
+  const { isSuperAdmin } = useAuth();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [loading, setLoading] = useState(false);
 
-  if (!NOTIFICATIONS_ENABLED || !open) return null;
+  if (!ANNOUNCEMENTS_ENABLED || !open || !isSuperAdmin) return null;
 
   const handleSend = async () => {
+    if (!isSuperAdmin) return;
     if (!body.trim()) {
       toast({ title: 'Pesan tidak boleh kosong', variant: 'destructive' });
       return;
@@ -76,7 +77,7 @@ const ComposeAnnouncement = ({ open, onOpenChange }) => {
         {/* Body */}
         <div className="space-y-4 p-5">
           <p className="text-xs text-slate-500">
-            Pengumuman akan tampil sebagai banner di atas layar untuk semua pengguna dan masuk ke inbox notifikasi.
+            Pengumuman akan tampil sebagai banner di bagian atas layar untuk semua pengguna.
           </p>
 
           <div>
