@@ -139,14 +139,19 @@ const DashboardPemasukan = () => {
         return q;
       };
 
-      // Query A — lightweight stats aggregate (cash + transfer only, capped at 5000 rows)
-      let statsQuery = supabase
-        .from('transactions')
-        .select('checkin_at, created_at, cash_amount, transfer_amount', { count: 'exact' })
-        .or(dateOr)
-        .order('checkin_at', { ascending: false, nullsFirst: false })
-        .range(0, 4999);
-      statsQuery = applyFilters(statsQuery);
+      const todayStart = startOfDay(new Date());
+      const todayEndExclusive = addDays(todayStart, 1);
+
+      // Query A — server-side aggregate via RPC (returns 1 row instead of up to 5000 rows)
+      const statsPromise = supabase.rpc('get_dashboard_pemasukan_stats', {
+        p_from_ts: fromIso,
+        p_to_ts: toIso,
+        p_lokasi: lokasi === 'semua' ? null : lokasi,
+        p_shift: shift === 'semua' ? null : shift,
+        p_keyword: debouncedKeyword.trim() || null,
+        p_today_start_ts: todayStart.toISOString(),
+        p_today_end_ts: todayEndExclusive.toISOString(),
+      });
 
       // Query B — paginated full-column list for the current page
       const from = (page - 1) * ITEMS_PER_PAGE;
@@ -159,32 +164,23 @@ const DashboardPemasukan = () => {
         .range(from, to);
       listQuery = applyFilters(listQuery);
 
-      const [statsResult, listResult] = await Promise.all([statsQuery, listQuery]);
+      const [statsResult, listResult] = await Promise.all([statsPromise, listQuery]);
 
       if (statsResult.error) throw statsResult.error;
       if (listResult.error) throw listResult.error;
 
-      const allForStats = statsResult.data || [];
-      // Supabase returns the uncapped row count for the same filtered aggregate query.
-      const count = statsResult.count || 0;
-      const todayStart = startOfDay(new Date());
-      const todayEndExclusive = addDays(todayStart, 1);
-      const transaksiHariIni = allForStats.reduce((total, t) => {
-        const stamp = t.checkin_at || t.created_at;
-        if (!stamp) return total;
-        const at = new Date(stamp).getTime();
-        return at >= todayStart.getTime() && at < todayEndExclusive.getTime() ? total + 1 : total;
-      }, 0);
-
-      // Deposit TIDAK masuk ke omset
-      const totalTunai = allForStats.reduce((sum, t) => sum + (t.cash_amount || 0), 0);
-      const totalTransfer = allForStats.reduce((sum, t) => sum + (t.transfer_amount || 0), 0);
+      const statsRow = Array.isArray(statsResult.data) ? statsResult.data[0] : statsResult.data;
+      const count = Number(statsRow?.jumlah_transaksi ?? 0);
+      const totalTunai = Number(statsRow?.tunai ?? 0);
+      const totalTransfer = Number(statsRow?.transfer ?? 0);
+      const totalAll = Number(statsRow?.total ?? (totalTunai + totalTransfer));
+      const transaksiHariIni = Number(statsRow?.transaksi_hari_ini ?? 0);
 
       setStats((prev) => ({
         ...prev,
         tunai: totalTunai,
         transfer: totalTransfer,
-        total: totalTunai + totalTransfer,
+        total: totalAll,
         jumlahTransaksi: count,
         transaksiHariIni,
       }));
@@ -206,9 +202,11 @@ const DashboardPemasukan = () => {
     }
   }, []);
 
+  const lastFetchAtRef = useRef(0);
   const refreshDashboardData = useCallback(async (page = 1) => {
-    await Promise.all([loadTransaksi(page), loadInitialData()]);
-  }, [loadTransaksi, loadInitialData]);
+    lastFetchAtRef.current = Date.now();
+    await loadTransaksi(page);
+  }, [loadTransaksi]);
 
   useEffect(() => {
     loadInitialData();
@@ -228,33 +226,36 @@ const DashboardPemasukan = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, debouncedRefreshDashboard)
       .subscribe();
 
-    // Fallback mobile: beberapa browser mobile/PWA kadang suspend websocket realtime.
+    // Fallback mobile 5 menit: beberapa browser mobile/PWA kadang suspend websocket realtime.
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshDashboardData();
       }
-    }, 60000);
+    }, 300000);
 
-    // Debounce visibility refetch agar tidak trigger instan saat alt+tab
+    // Debounce visibility refetch agar tidak trigger instan saat alt+tab atau setelah baru saja fetch
     let visibilityTimer = null;
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         if (visibilityTimer) clearTimeout(visibilityTimer);
         // Tunda 3 detik agar user tidak lihat flicker saat kembali ke tab
         visibilityTimer = setTimeout(() => {
-          refreshDashboardData();
+          if (Date.now() - lastFetchAtRef.current >= 5000) {
+            refreshDashboardData();
+          }
         }, 3000);
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
+      if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
       window.clearInterval(intervalId);
       if (visibilityTimer) clearTimeout(visibilityTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       supabase.removeChannel(channel);
     };
-  }, [refreshDashboardData]);
+  }, [refreshDashboardData, debouncedRefreshDashboard]);
 
   const handleEditClick = (transaksi) => {
     if (userRole === 'super_admin') {

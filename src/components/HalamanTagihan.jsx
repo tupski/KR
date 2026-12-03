@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FileText, PlusCircle, Calendar, CheckCircle, History, ChevronDown, ChevronRight, Eye, Share2, Trash2, Coins, Search, Download, Building2, DoorOpen, Tag, AlertCircle, Pencil, Repeat } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -72,22 +72,20 @@ const HalamanTagihan = () => {
   const formatRupiah = (value) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(value || 0);
 
   const calculateSummary = useCallback(async () => {
-    const startDate = startOfMonth(new Date(selectedMonth));
-    const endDateExclusive = addMonths(startDate, 1);
+    const { data, error } = await supabase.rpc('get_monthly_finance_summary', {
+      p_year_month: selectedMonth,
+    });
+    if (error) {
+      console.error('Error fetching monthly finance summary:', error);
+      return;
+    }
 
-    const { data: transactions, error: transError } = await supabase.from('transactions').select('cash_amount, transfer_amount')
-      .gte('checkin_at', startDate.toISOString()).lt('checkin_at', endDateExclusive.toISOString());
-    if (transError) console.error("Error fetching transactions for summary:", transError);
-
-    const pemasukan = (transactions || []).reduce((sum, t) => sum + (t.cash_amount || 0) + (t.transfer_amount || 0), 0);
-
-    const { data: expenses, error: expenseError } = await supabase.from('pengeluaran').select('jumlah')
-      .gte('tanggal', format(startDate, 'yyyy-MM-dd')).lt('tanggal', format(endDateExclusive, 'yyyy-MM-dd'));
-    if (expenseError) console.error("Error fetching expenses for summary:", expenseError);
-
-    const pengeluaran = (expenses || []).reduce((sum, e) => sum + (e.jumlah || 0), 0);
-
-    setMonthlySummary({ pemasukan, pengeluaran, laba: pemasukan - pengeluaran });
+    const row = Array.isArray(data) ? data[0] : data;
+    setMonthlySummary({
+      pemasukan: Number(row?.total_pendapatan ?? 0),
+      pengeluaran: Number(row?.total_pengeluaran ?? 0),
+      laba: Number(row?.keuntungan_bersih ?? 0),
+    });
   }, [selectedMonth]);
 
   const handleDataUpdate = () => {
@@ -109,12 +107,13 @@ const HalamanTagihan = () => {
     const realtimeChannel = supabase.channel('public:finance_updates')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, debouncedCalculateSummary)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pengeluaran' }, debouncedCalculateSummary)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tagihan_bulanan' }, debouncedCalculateSummary)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tagihan_fee_lunas' }, debouncedCalculateSummary)
       .subscribe();
 
-    return () => { supabase.removeChannel(realtimeChannel); };
-  }, [debouncedCalculateSummary, isAdminOnly]);
+    return () => {
+      if (financeDebounceRef.current) clearTimeout(financeDebounceRef.current);
+      supabase.removeChannel(realtimeChannel);
+    };
+  }, [calculateSummary, debouncedCalculateSummary, isAdminOnly]);
 
   return (
     <div className="min-h-screen p-4 pt-6 pb-28">
