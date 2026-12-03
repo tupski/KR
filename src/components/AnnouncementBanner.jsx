@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Megaphone, X } from 'lucide-react';
 import { supabase } from '@/lib/customSupabaseClient';
 import { ANNOUNCEMENTS_ENABLED } from '@/config/featureFlags';
+import { fixMojibake } from '@/utils/fixMojibake';
 import {
   Dialog,
   DialogContent,
@@ -74,7 +75,8 @@ const AnnouncementBanner = () => {
   if (!ANNOUNCEMENTS_ENABLED) return null;
 
   const show = Boolean(announcement && !dismissed);
-  const bodyText = announcement?.body || '';
+  const titleText = fixMojibake(announcement?.title || '');
+  const bodyText = fixMojibake(announcement?.body || '');
   const isLongText = bodyText.length > 90 || bodyText.includes('\n');
 
   return (
@@ -106,9 +108,9 @@ const AnnouncementBanner = () => {
                 className="min-w-0 flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-lg py-0.5 active:opacity-80 transition-opacity"
               >
                 <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
-                  {announcement.title && (
+                  {titleText && (
                     <span className="shrink-0 text-xs font-bold tracking-tight text-amber-950 sm:text-sm">
-                      {announcement.title}
+                      {titleText}
                     </span>
                   )}
                   <p className="min-w-0 break-words text-xs leading-snug text-amber-900/90 line-clamp-2 sm:text-sm sm:line-clamp-2">
@@ -139,13 +141,13 @@ const AnnouncementBanner = () => {
       {/* Modal detail pengumuman */}
       {announcement && (
         <Dialog open={showFullModal} onOpenChange={setShowFullModal}>
-          <DialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-2xl">
-            <DialogHeader>
+          <DialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-2xl bg-white text-slate-900">
+            <DialogHeader className="pr-8">
               <DialogTitle className="flex items-center gap-2 text-amber-950">
                 <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
                   <Megaphone className="h-4 w-4" />
                 </span>
-                <span className="break-words">{announcement.title || 'Pengumuman'}</span>
+                <span className="break-words text-left">{titleText || 'Pengumuman'}</span>
               </DialogTitle>
               <DialogDescription className="sr-only">
                 Detail pengumuman lengkap
@@ -153,7 +155,7 @@ const AnnouncementBanner = () => {
             </DialogHeader>
             <div className="max-h-[60vh] overflow-y-auto py-2">
               <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
-                {announcement.body}
+                {bodyText}
               </p>
             </div>
           </DialogContent>
