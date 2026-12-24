@@ -1,10 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   getDeviceId,
   getDeviceName,
   setDeviceName,
-  shouldPromptDeviceName,
-  snoozeDeviceNamePrompt,
   parseUserAgent,
 } from './deviceIdentity';
 
@@ -20,20 +18,12 @@ describe('deviceIdentity', () => {
     expect(localStorage.getItem('kr_device_id')).toBe(first);
   });
 
-  it('nama perangkat disimpan, dibaca, dan menghentikan prompt', () => {
+  it('nama perangkat opsional: kosong secara default, bisa disimpan dan dikosongkan', () => {
     expect(getDeviceName()).toBeNull();
-    expect(shouldPromptDeviceName()).toBe(true);
     setDeviceName('  HP Budi — Skyhouse  ');
     expect(getDeviceName()).toBe('HP Budi — Skyhouse');
-    expect(shouldPromptDeviceName()).toBe(false);
-  });
-
-  it('prompt yang ditunda tidak muncul lagi hari yang sama', () => {
-    snoozeDeviceNamePrompt();
-    expect(shouldPromptDeviceName()).toBe(false);
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
-    expect(shouldPromptDeviceName()).toBe(true);
-    vi.restoreAllMocks();
+    setDeviceName('');
+    expect(getDeviceName()).toBeNull();
   });
 
   it('parse UA Android Samsung', () => {

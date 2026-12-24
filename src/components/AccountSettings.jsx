@@ -358,7 +358,7 @@ export default function AccountSettings({ open, onOpenChange }) {
 
         <section className="rounded-xl border bg-white p-4">
           <h3 className="mb-3 text-sm font-semibold text-slate-900">Perangkat Ini</h3>
-          <label className="mb-1 block text-xs font-medium text-slate-600">Nama perangkat ini (untuk log aktivitas)</label>
+          <label className="mb-1 block text-xs font-medium text-slate-600">Nama perangkat ini (opsional, untuk log aktivitas)</label>
           <div className="flex gap-2">
             <input
               value={deviceName}
@@ -371,7 +371,7 @@ export default function AccountSettings({ open, onOpenChange }) {
               Simpan
             </Button>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">Semua karyawan memakai satu akun, jadi nama HP ini yang membedakan aktivitas Anda di log.</p>
+          <p className="mt-1 text-[11px] text-slate-400">Boleh dikosongkan — log tetap membedakan HP ini dari merk/model dan ID perangkatnya. Isi hanya bila mau menamai HP ini.</p>
         </section>
 
         <section className="rounded-xl border bg-white p-4">

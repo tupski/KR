@@ -29,7 +29,6 @@ import { supabase } from '@/lib/customSupabaseClient';
 import { ANNOUNCEMENTS_ENABLED, NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
 import { isFormDirty } from '@/utils/checkAppUpdate';
 import AccountSettings from '@/components/AccountSettings';
-import DeviceNamePrompt from '@/components/DeviceNamePrompt';
 import KalenderLibur from '@/components/KalenderLibur';
 import {
   DropdownMenu,
@@ -645,7 +644,6 @@ function App() {
         <AllNotifications open={showAllNotifications} onOpenChange={setShowAllNotifications} />
       )}
       <AccountSettings open={showAccountSettings} onOpenChange={setShowAccountSettings} />
-      <DeviceNamePrompt />
       {ANNOUNCEMENTS_ENABLED && isSuperAdmin && <ComposeAnnouncement open={showCompose} onOpenChange={setShowCompose} />}
       <KalenderLibur open={showKalender} onOpenChange={setShowKalender} showTagihan={userRole === 'admin' || userRole === 'super_admin'} />
 
