@@ -30,15 +30,23 @@ export const normalizeLogDevice = (log) => {
   };
 };
 
+// Nama perangkat opsional dan biasanya kosong: label utama jatuh ke
+// merk/model + ID pendek, sublabel ke browser/OS. Tidak pernah kosong.
 const deviceLabel = (log) => {
   const d = normalizeLogDevice(log);
-  return d.device_name || (d.device_id ? `Perangkat ${d.device_id.slice(0, 8)}` : 'Perangkat tidak tercatat');
+  if (d.device_name) return d.device_name;
+  if (!d.device_id) return 'Perangkat tidak tercatat';
+  const merkModel = [...new Set([d.info.brand, d.info.model].filter(Boolean))].join(' ');
+  return merkModel ? `${merkModel} • ${d.device_id.slice(0, 8)}` : `Perangkat ${d.device_id.slice(0, 8)}`;
 };
 
 const deviceSubLabel = (log) => {
-  const { info } = normalizeLogDevice(log);
-  const parts = [info.brand, info.model, info.browser].filter(Boolean);
-  return parts.length ? [...new Set(parts)].join(' • ') : (log.user_name || '');
+  const d = normalizeLogDevice(log);
+  const parts = d.device_name
+    ? [d.info.brand, d.info.model, d.info.browser]
+    : [d.info.browser, [d.info.os, d.info.os_version].filter(Boolean).join(' ')];
+  const clean = [...new Set(parts.filter(Boolean))];
+  return clean.length ? clean.join(' • ') : (log.user_name || '');
 };
 
 const getActionColor = (action = '') => {
@@ -90,7 +98,7 @@ export const ActivityLogDetail = ({ log, onClose }) => {
         <h4 className="mt-4 mb-1 flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-slate-500">
           <Smartphone className="h-4 w-4" /> Perangkat
         </h4>
-        <DetailRow label="Nama perangkat" value={d.device_name || 'Belum diisi karyawan'} />
+        <DetailRow label="Nama perangkat" value={d.device_name || '(tidak diisi)'} />
         <DetailRow label="ID perangkat" value={d.device_id} />
         <DetailRow label="Merk" value={info.brand} />
         <DetailRow label="Model" value={info.model} />

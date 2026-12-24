@@ -3,8 +3,9 @@
 // Semua karyawan memakai satu akun bersama, jadi user_id/user_name tidak
 // membedakan orang. Pembeda utamanya adalah perangkat ini:
 //  - kr_device_id   : UUID persisten, dibuat sekali per browser/HP.
-//  - kr_device_name : nama manual yang diisi karyawan sekali
-//                     (mis. "HP Budi — Skyhouse").
+//  - kr_device_name : nama manual OPSIONAL (mis. "HP Budi — Skyhouse"),
+//                     hanya diisi bila mau lewat Pengaturan Akun.
+//                     Tidak ada popup/prompt nama perangkat.
 // Keduanya dipertahankan saat logout (lihat SupabaseAuthContext.signOut).
 // Info otomatis (merk/model/OS/browser) hanya pelengkap: iPhone tidak
 // membocorkan model persis dan Android Chrome membekukan user-agent,
@@ -13,7 +14,6 @@ import { APP_VERSION } from '@/lib/appVersion';
 
 export const DEVICE_ID_KEY = 'kr_device_id';
 export const DEVICE_NAME_KEY = 'kr_device_name';
-const DEVICE_NAME_SNOOZE_KEY = 'kr_device_name_snoozed_at';
 
 const storage = () => {
   try {
@@ -53,19 +53,7 @@ export const setDeviceName = (name) => {
   const clean = String(name || '').trim().slice(0, 80);
   if (clean) ls.setItem(DEVICE_NAME_KEY, clean);
   else ls.removeItem(DEVICE_NAME_KEY);
-  ls.removeItem(DEVICE_NAME_SNOOZE_KEY);
   return clean || null;
-};
-
-// Prompt nama perangkat boleh ditunda, tapi diingatkan lagi setelah 1 hari.
-export const snoozeDeviceNamePrompt = () => {
-  try { storage()?.setItem(DEVICE_NAME_SNOOZE_KEY, String(Date.now())); } catch { /* abaikan */ }
-};
-
-export const shouldPromptDeviceName = () => {
-  if (getDeviceName()) return false;
-  const snoozedAt = Number(storage()?.getItem(DEVICE_NAME_SNOOZE_KEY) || 0);
-  return !snoozedAt || Date.now() - snoozedAt > 24 * 60 * 60 * 1000;
 };
 
 const BRAND_PATTERNS = [
