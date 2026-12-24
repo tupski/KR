@@ -23,21 +23,25 @@ const ALLOWED_ORIGINS = [
 
 const BLOB_AUTH_COOKIE = 'kr_blob_session';
 
-// [blob-5xx] diagnostics — boolean-only env presence, never log values.
-function logBlobEnvPresence() {
+// Diagnostik Blob — boolean-only env presence, tidak pernah log nilai.
+// Hanya dipanggil saat request benar-benar gagal, bukan di setiap request:
+// sebelumnya diagnostik ini di-console.error tanpa syarat sehingga request
+// yang berhasil pun tercatat sebagai error di runtime log Vercel.
+function blobEnvDiagnostics() {
   const presence = {
     BLOB_READ_WRITE_TOKEN: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
     VERCEL_BLOB_BASE_URL: Boolean(process.env.VERCEL_BLOB_BASE_URL),
     VERCEL_BLOB_STORE_ID: Boolean(process.env.VERCEL_BLOB_STORE_ID),
   };
-  console.error('[blob-5xx] env presence:', JSON.stringify(presence));
   const rawToken = process.env.BLOB_READ_WRITE_TOKEN || '';
   const m = /^vercel_blob_rw_([A-Za-z0-9]+)_/.exec(rawToken);
   const storeId = process.env.VERCEL_BLOB_STORE_ID || '';
-  const tokenStoreId = m ? m[1] : '';
+  // Store ID di token bisa mixed-case, sedangkan di env/base URL lowercase —
+  // bandingkan case-insensitive agar tidak false alarm "match: false".
+  const tokenStoreId = m ? m[1].toLowerCase() : '';
   const envStoreId = storeId.replace(/^store_/i, '').toLowerCase();
-  const match = Boolean(tokenStoreId && envStoreId && tokenStoreId === envStoreId);
-  console.error(`[blob-5xx] storeId token-vs-env match: ${match}`);
+  const storeIdMatch = Boolean(tokenStoreId && envStoreId && tokenStoreId === envStoreId);
+  return { presence, storeIdMatch };
 }
 
 // Namespace yang diizinkan -> sumber kebenaran kepemilikan objek.
@@ -258,15 +262,14 @@ try {
     if (!token2 || !baseUrl) {
       const missing = [];
       if (!token2) missing.push('BLOB_READ_WRITE_TOKEN');
-      if (!baseUrl) {
-        if (!storeId && !normalizedEnvBaseUrl) missing.push('VERCEL_BLOB_STORE_ID (dan VERCEL_BLOB_BASE_URL tidak valid/kosong)');
-        logBlobEnvPresence();
+      if (!baseUrl && !storeId && !normalizedEnvBaseUrl) {
+        missing.push('VERCEL_BLOB_STORE_ID (dan VERCEL_BLOB_BASE_URL tidak valid/kosong)');
       }
-      console.error(`[blob-5xx] missing-env ${missing.join(', ') || 'unknown-blob-config'}`);
+      console.error(
+        `[blob-5xx] missing-env ${missing.join(', ') || 'unknown-blob-config'} diagnostics=${JSON.stringify(blobEnvDiagnostics())}`,
+      );
       return res.status(500).json({ error: 'Konfigurasi Blob belum lengkap.' });
     }
-    logBlobEnvPresence();
-
     const fileUrl = `${baseUrl.replace(/\/+$/, '')}/${parsed.pathname}`;
     const upstream = await fetch(fileUrl, {
       headers: {
@@ -275,9 +278,11 @@ try {
     });
 
     if (!upstream.ok) {
-      console.warn(`[blob-404] pathname=${parsed.pathname} reason=upstream-not-ok (upstreamStatus=${upstream.status}, baseUrl=${baseUrl})`);
-      if (upstream.status !== 404) {
-        console.error(`[blob-5xx] upstream-not-ok status=${upstream.status} pathname=${parsed.pathname}`);
+      const diagnostics = JSON.stringify(blobEnvDiagnostics());
+      if (upstream.status === 404) {
+        console.warn(`[blob-404] pathname=${parsed.pathname} reason=upstream-not-ok (upstreamStatus=404, baseUrl=${baseUrl}, diagnostics=${diagnostics})`);
+      } else {
+        console.error(`[blob-5xx] upstream-not-ok status=${upstream.status} pathname=${parsed.pathname} diagnostics=${diagnostics}`);
       }
       return res.status(upstream.status === 404 ? 404 : 502).json({ error: 'Gagal mengambil file privat.' });
     }
