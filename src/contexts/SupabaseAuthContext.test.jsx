@@ -295,6 +295,40 @@ describe('SupabaseAuthContext — remount fix regression', () => {
     expect(value.loading).toBe(false);
   });
 
+  it('SIGNED_OUT then SIGNED_IN same user → session restored, role re-queried (login-after-logout regression)', async () => {
+    // Bug: SIGNED_OUT mereset initialLoadDone=false, sehingga SIGNED_IN
+    // berikutnya ditelan diam-diam — toast "Login Berhasil!" muncul tapi
+    // user tetap di halaman login sampai refresh manual. Jebakan kedua:
+    // userRef tidak direset, jadi login ulang akun sama dianggap same-user
+    // refresh dan role (yang sudah dikosongkan) tidak disinkronkan ulang.
+    fakeSupabase.auth.getSession.mockResolvedValue({ data: { session: makeSession('user-1', 'tok-a') } });
+    fakeSupabase.auth.onAuthStateChange.mockImplementation((cb) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+    renderProvider();
+    await flush();
+    expect(emitContextValue().userRole).toBe('admin');
+
+    await emit('SIGNED_OUT', null);
+    expect(emitContextValue().user).toBeNull();
+    expect(emitContextValue().session).toBeNull();
+    expect(emitContextValue().userRole).toBeNull();
+    expect(emitContextValue().loading).toBe(false);
+
+    mockState.roleQueryCount = 0;
+
+    // Login lagi dengan akun yang sama — role harus di-query ulang dan
+    // terisi benar, bukan fallback karyawan / null
+    await emit('SIGNED_IN', makeSession('user-1', 'tok-b'));
+
+    expect(emitContextValue().user?.id).toBe('user-1');
+    expect(emitContextValue().session?.access_token).toBe('tok-b');
+    expect(mockState.roleQueryCount).toBe(1);
+    expect(emitContextValue().userRole).toBe('admin');
+    expect(emitContextValue().loading).toBe(false);
+  });
+
   it('USER_UPDATED same user → metadata updated, no loading flash, no duplicate role query', async () => {
     fakeSupabase.auth.getSession.mockResolvedValue({ data: { session: makeSession('user-1') } });
     fakeSupabase.auth.onAuthStateChange.mockImplementation((cb) => {
