@@ -3,12 +3,13 @@ import { supabase } from '@/lib/customSupabaseClient';
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/use-toast";
 import { motion } from "framer-motion";
-import { Download, LogIn, Shield, User } from 'lucide-react';
+import { Download, Eye, EyeOff, LogIn, Shield, User } from 'lucide-react';
 
 const Auth = () => {
     const [loading, setLoading] = useState(false);
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const currentYear = new Date().getFullYear();
     const [deferredPrompt, setDeferredPrompt] = useState(null);
     const [isInstalled, setIsInstalled] = useState(false);
@@ -131,14 +132,25 @@ const Auth = () => {
                     </div>
                     <div>
                         <label className="block text-sm font-semibold text-gray-300 mb-2">Password</label>
-                        <input
-                            className="w-full px-4 py-3 rounded-xl bg-white/10 border-2 border-white/20 text-white placeholder-gray-400 focus:ring-4 focus:ring-blue-300 focus:border-blue-400 transition-all outline-none"
-                            type="password"
-                            placeholder="••••••••"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            required
-                        />
+                        <div className="relative">
+                            <input
+                                className="w-full px-4 py-3 pr-12 rounded-xl bg-white/10 border-2 border-white/20 text-white placeholder-gray-400 focus:ring-4 focus:ring-blue-300 focus:border-blue-400 transition-all outline-none"
+                                type={showPassword ? 'text' : 'password'}
+                                placeholder="••••••••"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                required
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setShowPassword((prev) => !prev)}
+                                aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                                title={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                                className="absolute inset-y-0 right-0 flex items-center px-4 text-gray-300 hover:text-white transition-colors"
+                            >
+                                {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                            </button>
+                        </div>
                     </div>
                     <div>
                         <Button type="submit" className="w-full bg-gradient-to-r from-cyan-400 to-blue-500 text-white font-bold py-3 text-base rounded-xl shadow-lg" disabled={loading}>
