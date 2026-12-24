@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { supabase, supabaseProjectRef } from '@/lib/customSupabaseClient';
+import { logActivity, logActivityAsync } from '@/lib/activityLog';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { uploadToVercelBlob } from '@/lib/vercelBlobUpload';
 import { compressImageFile } from '@/lib/compressImage';
@@ -559,11 +560,11 @@ const FormTransaksiModern = ({
       }
 
       // Log activity
-      const { error: logError } = await supabase.rpc('log_activity', {
-        p_action: 'Input Transaksi',
-        p_details: `Customer: ${payload.customer_name}, Lokasi: ${payload.apartment_location} - ${payload.room_number}`,
-        p_metadata: { transaction_id: insertedTx?.id ?? null }
-      });
+      const { error: logError } = await logActivity(
+        'Input Transaksi',
+        `Customer: ${payload.customer_name}, Lokasi: ${payload.apartment_location} - ${payload.room_number}`,
+        { transaction_id: insertedTx?.id ?? null },
+      );
       if (logError) {
         toast({
           title: 'Transaksi tersimpan, log aktivitas gagal',

@@ -4,6 +4,7 @@ import { Megaphone, X, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { ANNOUNCEMENTS_ENABLED } from '@/config/featureFlags';
 
@@ -45,6 +46,7 @@ const ComposeAnnouncement = ({ open, onOpenChange }) => {
       toast({ title: 'Gagal mengirim pengumuman', description: error.message, variant: 'destructive' });
     } else {
       toast({ title: '📢 Pengumuman terkirim!', description: 'Semua pengguna akan melihat pengumuman ini.' });
+      logActivityAsync('Kirim Pengumuman', title.trim() || 'Pengumuman', { dedupe_key });
       setTitle('');
       setBody('');
       onOpenChange(false);

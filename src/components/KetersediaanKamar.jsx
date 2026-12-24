@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { logActivity, logActivityAsync } from '@/lib/activityLog';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   AlertTriangle,
@@ -635,11 +636,11 @@ const KetersediaanKamar = () => {
       toast({ title: 'Gagal Check Out', description: error.message, variant: 'destructive' });
     } else {
       // Log activity
-      await supabase.rpc('log_activity', {
-        p_action: 'Checkout Manual',
-        p_details: `Customer: ${room.customerName}, Unit: ${room.lokasi} - ${room.name}`,
-        p_metadata: { transaction_id: room.transactionId }
-      });
+      logActivityAsync(
+        'Checkout Manual',
+        `Customer: ${room.customerName}, Unit: ${room.lokasi} - ${room.name}`,
+        { transaction_id: room.transactionId },
+      );
 
       toast({ title: 'Check Out Berhasil ✅' });
       fetchRoomStatus();

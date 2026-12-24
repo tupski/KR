@@ -5,6 +5,7 @@ import { toast } from '@/components/ui/use-toast';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import { resolveStorageUrl } from '@/lib/storageUrl';
 import Select from 'react-select';
 import PaginationControls from '@/components/PaginationControls';
@@ -413,6 +414,9 @@ const ManajemenDeposit = () => {
       if (error) throw error;
 
       toast({ title: 'Deposit berhasil dikembalikan ✅' });
+      logActivityAsync('Deposit Dikembalikan',
+        `Customer: ${selectedTx.customer_name}, Lokasi: ${selectedTx.apartment_location} - ${selectedTx.room_number}`,
+        { transaction_id: selectedTx.id, deposit_cash: selectedTx.deposit_cash, deposit_transfer: selectedTx.deposit_transfer });
       setSelectedTx(null);
       setFileBukti(null);
       loadDeposits();

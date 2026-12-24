@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 // Admin Components
 import UserManagementModern from './admin/UserManagementModern';
 import LocationRoomManager from './admin/LocationRoomManager';
-import ActivityLogViewer from './admin/ActivityLogViewer';
+import ActivityLogViewer, { ActivityLogDetail, normalizeLogDevice } from './admin/ActivityLogViewer';
 import GlobalSettings from './GlobalSettings';
 
 const SuperAdminDashboard = () => {
@@ -23,6 +23,7 @@ const SuperAdminDashboard = () => {
   });
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
+  const [selectedLog, setSelectedLog] = useState(null);
 
   const fetchStats = async () => {
     try {
@@ -137,18 +138,18 @@ const SuperAdminDashboard = () => {
               {stats.recentLogs.length > 0 ? (
                 <div className="divide-y divide-slate-50">
                   {stats.recentLogs.map((log) => (
-                    <div key={log.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                    <button key={log.id} onClick={() => setSelectedLog(log)} className="w-full text-left p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
                       <div className="flex items-center gap-3">
                         <div className="h-8 w-8 rounded-full bg-slate-100 flex items-center justify-center text-[10px] font-bold">
                           {log.user_name?.[0]?.toUpperCase()}
                         </div>
                         <div>
                           <p className="text-xs font-bold text-slate-800">{log.action}</p>
-                          <p className="text-[10px] text-slate-400">{log.user_name} • {new Date(log.created_at).toLocaleString('id-ID')}</p>
+                          <p className="text-[10px] text-slate-400">{normalizeLogDevice(log).device_name || log.user_name} • {new Date(log.created_at).toLocaleString('id-ID')}</p>
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 text-slate-300" />
-                    </div>
+                    </button>
                   ))}
                 </div>
               ) : (
@@ -185,6 +186,7 @@ const SuperAdminDashboard = () => {
           <GlobalSettings />
         </TabsContent>
       </Tabs>
+      <ActivityLogDetail log={selectedLog} onClose={() => setSelectedLog(null)} />
     </div>
   );
 };

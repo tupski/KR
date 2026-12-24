@@ -20,6 +20,7 @@ import { compressImageFile } from '@/lib/compressImage';
 import { isPushSupported, registerPushSubscription, saveSubscriptionToSupabase } from '@/lib/pushClient';
 import { NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
 import { resolveStorageUrl } from '@/lib/storageUrl';
+import { getDeviceName, setDeviceName } from '@/lib/deviceIdentity';
 
 const DEFAULT_AVATAR = '/logo-kr-transparent-square.png';
 
@@ -35,6 +36,7 @@ export default function AccountSettings({ open, onOpenChange }) {
   const [phone, setPhone] = useState(''); // tanpa +62
   const [email, setEmail] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
+  const [deviceName, setDeviceNameState] = useState(() => getDeviceName() || '');
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -42,6 +44,8 @@ export default function AccountSettings({ open, onOpenChange }) {
 
   const [signOutDialogOpen, setSignOutDialogOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
+  useEffect(() => { if (open) setDeviceNameState(getDeviceName() || ''); }, [open]);
 
   const displayAvatar = resolveStorageUrl(avatarUrl || user?.user_metadata?.avatar_url) || DEFAULT_AVATAR;
   const roleLabel = userRole === 'super_admin' ? 'Super Admin' : userRole === 'admin' ? 'Admin' : 'Karyawan';
@@ -350,6 +354,24 @@ export default function AccountSettings({ open, onOpenChange }) {
               <Save className="mr-2 h-4 w-4" /> Update Profil
             </Button>
           </DialogFooter>
+        </section>
+
+        <section className="rounded-xl border bg-white p-4">
+          <h3 className="mb-3 text-sm font-semibold text-slate-900">Perangkat Ini</h3>
+          <label className="mb-1 block text-xs font-medium text-slate-600">Nama perangkat ini (untuk log aktivitas)</label>
+          <div className="flex gap-2">
+            <input
+              value={deviceName}
+              onChange={(e) => setDeviceNameState(e.target.value)}
+              placeholder="HP Budi — Skyhouse"
+              maxLength={80}
+              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm outline-none focus:border-slate-500"
+            />
+            <Button type="button" variant="outline" onClick={() => { setDeviceName(deviceName); toast({ title: 'Nama perangkat disimpan ✅', description: deviceName.trim() || 'Nama perangkat dikosongkan' }); }}>
+              Simpan
+            </Button>
+          </div>
+          <p className="mt-1 text-[11px] text-slate-400">Semua karyawan memakai satu akun, jadi nama HP ini yang membedakan aktivitas Anda di log.</p>
         </section>
 
         <section className="rounded-xl border bg-white p-4">
