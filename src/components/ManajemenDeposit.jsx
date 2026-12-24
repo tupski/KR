@@ -100,21 +100,33 @@ const ManajemenDeposit = () => {
     }
   };
 
+  // Egress: filter tab + rentang tanggal didorong ke server, bukan ambil
+  // seluruh deposit sepanjang masa lalu difilter di browser.
   const loadDeposits = useCallback(async () => {
     setLoading(true);
-    const { data, error } = await supabase
+    let query = supabase
       .from('transactions')
       .select('id, customer_name, room_number, apartment_location, deposit_cash, deposit_transfer, created_at, deposit_returned_at, deposit_refund_proof_url, marketing_name, input_by')
-      .or('deposit_cash.gt.0,deposit_transfer.gt.0')
-      .order('created_at', { ascending: false });
-
+      .or('deposit_cash.gt.0,deposit_transfer.gt.0');
+    const fromIso = dateFrom ? new Date(dateFrom + 'T00:00:00').toISOString() : null;
+    const toIso = dateTo ? new Date(dateTo + 'T23:59:59').toISOString() : null;
+    if (tabDeposit === 'belum') {
+      query = query.is('deposit_returned_at', null);
+      if (fromIso) query = query.gte('created_at', fromIso);
+      if (toIso) query = query.lte('created_at', toIso);
+    } else {
+      query = query.not('deposit_returned_at', 'is', null);
+      if (fromIso) query = query.gte('deposit_returned_at', fromIso);
+      if (toIso) query = query.lte('deposit_returned_at', toIso);
+    }
+    const { data, error } = await query.order('created_at', { ascending: false });
     if (error) {
       toast({ title: 'Gagal memuat deposit', description: error.message, variant: 'destructive' });
     } else {
       setDeposits(data || []);
     }
     setLoading(false);
-  }, []);
+  }, [tabDeposit, dateFrom, dateTo]);
 
   useEffect(() => {
     loadDeposits();
