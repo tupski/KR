@@ -756,7 +756,7 @@ function App() {
             )}
           </div>
           <div className="mx-auto mt-2 w-full max-w-md px-2 text-center text-[11px] text-slate-600">
-            © {currentYear} - Kakarama Room. All rights reserved.
+            © {currentYear} Kakarama Room • Versi {APP_VERSION}
           </div>
         </div>
       </div>

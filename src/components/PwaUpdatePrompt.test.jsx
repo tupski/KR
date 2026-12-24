@@ -8,9 +8,18 @@ const getStateMock = vi.fn();
 const subscribeMock = vi.fn();
 
 const isFormDirtyMock = vi.fn();
+const checkAppUpdateMock = vi.fn();
+const forceAppUpdateMock = vi.fn();
+const hasForceAttemptedMock = vi.fn();
 vi.mock('@/utils/checkAppUpdate', () => ({
   isFormDirty: () => isFormDirtyMock(),
+  checkAppUpdate: (...args) => checkAppUpdateMock(...args),
   getAppUpdateState: () => ({ currentVersion: 'lama', pendingVersion: 'baru' }),
+}));
+
+vi.mock('@/lib/forceAppUpdate', () => ({
+  forceAppUpdate: (...args) => forceAppUpdateMock(...args),
+  hasForceUpdateBeenAttempted: (...args) => hasForceAttemptedMock(...args),
 }));
 
 vi.mock('@/lib/pwaUpdateManager', () => ({
@@ -40,6 +49,9 @@ describe('PwaUpdatePrompt', () => {
     subscribeMock.mockReset().mockImplementation(() => () => {});
     getStateMock.mockReset();
     isFormDirtyMock.mockReset().mockReturnValue(true);
+    checkAppUpdateMock.mockReset().mockResolvedValue({ status: 'pending' });
+    forceAppUpdateMock.mockReset().mockResolvedValue(true);
+    hasForceAttemptedMock.mockReset().mockReturnValue(false);
     PwaUpdatePrompt = await loadComponent();
   });
 
@@ -97,6 +109,42 @@ describe('PwaUpdatePrompt', () => {
 
     expect(dismissUpdateMock).toHaveBeenCalledTimes(1);
     expect(applyUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it('banner jaring pengaman muncul kalau popup SW tidak kunjung datang, lalu jalur paksa otomatis saat form bersih', async () => {
+    vi.useFakeTimers();
+    isFormDirtyMock.mockReturnValue(false);
+    getStateMock.mockReturnValue({ state: 'idle', registration: null });
+    renderPrompt(PwaUpdatePrompt);
+
+    // Masa tenggang jalur normal: belum ada banner.
+    expect(screen.queryByText('Versi baru tersedia')).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(20000);
+    });
+    expect(screen.getByText('Versi baru tersedia')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Perbarui sekarang' })).toBeTruthy();
+    expect(forceAppUpdateMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(forceAppUpdateMock).toHaveBeenCalledWith({ targetVersion: 'baru' });
+    vi.useRealTimers();
+  });
+
+  it('banner jaring pengaman tidak reload paksa saat form dirty', async () => {
+    vi.useFakeTimers();
+    isFormDirtyMock.mockReturnValue(true);
+    getStateMock.mockReturnValue({ state: 'idle', registration: null });
+    renderPrompt(PwaUpdatePrompt);
+
+    await act(async () => {
+      vi.advanceTimersByTime(60000);
+    });
+    expect(screen.getByText('Versi baru tersedia')).toBeTruthy();
+    expect(forceAppUpdateMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it('calls applyUpdate only once on a double click and shows the busy state', async () => {
