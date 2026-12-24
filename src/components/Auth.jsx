@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/use-toast";
 import { motion } from "framer-motion";
 import { Download, Eye, EyeOff, LogIn, Shield, User } from 'lucide-react';
+import { APP_VERSION } from '@/lib/appVersion';
 
 const Auth = () => {
     const [loading, setLoading] = useState(false);
@@ -190,7 +191,7 @@ const Auth = () => {
                         Hubungi <b>KR</b> untuk membuat akun.
                     </p>
                     <p className="mt-4 text-[11px] text-white/60">
-                        © {currentYear} - Kakarama Room. All rights reserved.
+                        © {currentYear} Kakarama Room • Versi {APP_VERSION}
                     </p>
                 </div>
             </motion.div>
