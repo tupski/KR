@@ -140,7 +140,17 @@ export const AuthProvider = ({ children }) => {
           setSession(null);
           setUser(null);
           setUserRole(null);
-          initialLoadDone.current = false;
+          // JANGAN reset initialLoadDone: flag itu hanya diset true di akhir
+          // init, jadi meresetnya di sini membuat SIGNED_IN berikutnya
+          // (login ulang setelah logout) ditelan diam-diam dan user terjebak
+          // di halaman login sampai refresh manual.
+          // Reset userRef supaya login ulang akun yang sama tidak dianggap
+          // same-user refresh oleh handleSession — role harus disinkronkan
+          // ulang karena userRole baru saja dikosongkan.
+          userRef.current = null;
+          // Invalidasi role sync yang mungkin masih in-flight dari sesi lama
+          roleSyncGenRef.current += 1;
+          setIsSyncingRole(false);
           setLoading(false);
           return;
         }
