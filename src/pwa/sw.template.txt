@@ -1,0 +1,187 @@
+// Service worker Kakarama Room.
+// File ini TEMPLATE: saat build, vite.config.js mengganti __BUILD_VERSION__
+// dengan versi deploy (commit SHA di Vercel) lalu menulisnya sebagai
+// dist/sw.js. Karena isinya berubah di setiap deploy, browser selalu
+// mendeteksi update — karyawan tidak perlu clear cache/cookies lagi.
+const BUILD_VERSION = '__BUILD_VERSION__';
+const CACHE_NAME = `kr-pwa-${BUILD_VERSION}`;
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/favicon.svg',
+  '/logo-kr-transparent-square.png',
+  '/pwa-icon-192.svg',
+  '/pwa-icon-512.svg',
+  '/pwa-splash.svg',
+];
+
+self.addEventListener('install', (event) => {
+  // Cache app shell versi baru. Sengaja TANPA skipWaiting: SW baru menunggu
+  // sampai aplikasi memutuskan aman untuk reload (form tidak sedang diisi),
+  // lewat pesan SKIP_WAITING dari pwaUpdateManager.
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(APP_SHELL.map((url) => cache.add(url))),
+    ),
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  // Buang cache semua versi lama, lalu ambil alih halaman yang terbuka.
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+        ),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+const putInCache = (request, response) => {
+  if (!response || !response.ok) return Promise.resolve();
+  const cloned = response.clone();
+  return caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned));
+};
+
+// Navigasi/index.html: network-first agar deploy baru langsung terlihat,
+// fallback ke cache hanya saat offline.
+const networkFirst = (event) =>
+  fetch(event.request)
+    .then((response) => {
+      event.waitUntil(putInCache(event.request, response));
+      return response;
+    })
+    .catch(async () => {
+      const cached =
+        (await caches.match(event.request)) || (await caches.match('/index.html'));
+      return cached || Response.error();
+    });
+
+// Aset ber-hash (/assets/*): immutable, cache-first aman.
+const cacheFirst = (event) =>
+  caches.match(event.request).then(
+    (cached) =>
+      cached ||
+      fetch(event.request).then((response) => {
+        event.waitUntil(putInCache(event.request, response));
+        return response;
+      }),
+  );
+
+// Aset statis lain (logo, ikon, manifest): tampilkan cache, perbarui di belakang.
+const staleWhileRevalidate = (event) =>
+  caches.match(event.request).then((cached) => {
+    const network = fetch(event.request)
+      .then((response) => {
+        event.waitUntil(putInCache(event.request, response));
+        return response;
+      })
+      .catch(() => cached || Response.error());
+    return cached || network;
+  });
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  if (!['http:', 'https:'].includes(url.protocol)) return;
+
+  // Data dinamis dan penanda versi: selalu dari jaringan, jangan di-cache.
+  if (
+    url.hostname.includes('supabase.co') ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.endsWith('/version.json') ||
+    url.pathname.endsWith('/sw.js')
+  ) {
+    event.respondWith(fetch(event.request));
+    return;
+  }
+
+  // Lintas origin (font/CDN): biarkan browser menangani langsung.
+  if (url.origin !== self.location.origin) return;
+
+  if (
+    event.request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html'
+  ) {
+    event.respondWith(networkFirst(event));
+    return;
+  }
+
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(cacheFirst(event));
+    return;
+  }
+
+  event.respondWith(staleWhileRevalidate(event));
+});
+
+// Push Notifications
+self.addEventListener('push', (event) => {
+  try {
+    const payload = event.data ? event.data.json() : {};
+    const title = payload.title || 'Kakarama Room';
+    const body = payload.body || '';
+    const url = payload.url || '/';
+    const icon = payload.icon || '/pwa-icon-192.svg';
+    const badge = payload.badge || '/pwa-icon-192.svg';
+
+    event.waitUntil(
+      self.registration.showNotification(title, {
+        body,
+        icon,
+        badge,
+        data: { url, payload },
+      }),
+    );
+  } catch (_e) {
+    // ignore malformed payload
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  const url = event?.notification?.data?.url || '/';
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      const existing = clientList.find((c) => c.url.includes(self.location.origin));
+      if (existing) {
+        existing.focus();
+        existing.postMessage({ type: 'NAVIGATE', url });
+        return;
+      }
+      return self.clients.openWindow(url);
+    }),
+  );
+});
+
+// Handle messages from frontend
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    // Dipicu aplikasi saat aman reload (form bersih / user menekan Muat Ulang).
+    self.skipWaiting();
+    return;
+  }
+
+  if (event.data && event.data.type === 'GET_VERSION') {
+    event.source?.postMessage({ type: 'SW_VERSION', version: BUILD_VERSION });
+    return;
+  }
+
+  if (event.data && event.data.type === 'CLEAR_PWA_CACHE') {
+    event.waitUntil(
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .then(() => {
+          if (event.source) {
+            event.source.postMessage({ type: 'CACHE_CLEARED' });
+          }
+        }),
+    );
+  }
+});

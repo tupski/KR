@@ -1,10 +1,17 @@
 /**
- * Version checks are intentionally passive. A new version is recorded as
- * pending so the current page and any unfinished form remain untouched.
+ * Deteksi versi baru dari /version.json (dihasilkan saat build, berubah tiap
+ * deploy). Satu sumber kebenaran dengan service worker: versi yang berjalan
+ * adalah APP_VERSION dari bundle; kalau server lebih baru, catat sebagai
+ * pending lalu picu cek update service worker — PwaUpdatePrompt yang
+ * memutuskan menerapkan otomatis (form bersih) atau menunggu (form dirty).
+ * Modul ini tidak pernah reload sendiri kecuali diminta eksplisit.
  */
+import { APP_VERSION } from '@/lib/appVersion';
+import { checkForUpdate } from '@/lib/pwaUpdateManager';
 
 const VERSION_STORAGE_KEY = 'app_version';
 const PENDING_UPDATE_STORAGE_KEY = 'kr:app-update-pending';
+const RELOADED_FOR_STORAGE_KEY = 'kr:app-update-reloaded-for';
 export const FORM_DIRTY_STORAGE_PREFIX = 'kr:form-dirty:';
 const LEGACY_FORM_DIRTY_KEY = 'kr:form-dirty';
 
@@ -66,6 +73,11 @@ export const scheduleAppReload = (delay = 0, reloadImpl, versionToActivate = nul
     if (generation !== state.lifecycleGeneration || isFormDirty()) return;
 
     if (versionToActivate) {
+      // Reload maksimal sekali per versi: cegah loop kalau versi server
+      // tidak pernah cocok dengan bundle yang terpasang.
+      const session = getStorage('sessionStorage');
+      if (session?.getItem(RELOADED_FOR_STORAGE_KEY) === versionToActivate) return;
+      session?.setItem(RELOADED_FOR_STORAGE_KEY, versionToActivate);
       storeVersion(versionToActivate);
       getStorage('localStorage')?.removeItem(PENDING_UPDATE_STORAGE_KEY);
     }
@@ -113,18 +125,25 @@ export const checkAppUpdate = async ({ fetchImpl, scheduleReload = false, reload
       const serverVersion = await fetchVersion(fetchImpl);
       if (!serverVersion) return { status: 'unavailable' };
 
-      const currentVersion = readStoredVersion();
-      if (!currentVersion) {
+      // Versi yang benar-benar berjalan adalah versi bundle ini; storage
+      // hanya cermin untuk UI/diagnostik.
+      const runningVersion =
+        APP_VERSION && APP_VERSION !== 'dev' ? APP_VERSION : readStoredVersion();
+      if (!runningVersion) {
         storeVersion(serverVersion);
         return { status: 'initialized', version: serverVersion };
       }
+      storeVersion(runningVersion);
 
-      if (currentVersion === serverVersion) {
+      if (runningVersion === serverVersion) {
         getStorage('localStorage')?.removeItem(PENDING_UPDATE_STORAGE_KEY);
         return { status: 'current', version: serverVersion };
       }
 
       storePendingVersion(serverVersion);
+      // Sambungkan ke mekanisme service worker: SW baru akan waiting dan
+      // prompt/auto-apply mengambil alih dari sini.
+      checkForUpdate();
       if (isFormDirty()) {
         return { status: 'pending-form', version: serverVersion };
       }

@@ -9,12 +9,15 @@
  * Deliberately dependency-free and injectable so it can be unit tested with
  * fake `navigator.serviceWorker` containers.
  *
- * This module never clears storage and never reloads on its own. A reload only
- * happens inside `applyUpdate()` after a real `controllerchange`.
+ * This module never clears storage. It checks for updates periodically and
+ * when the tab becomes visible again, so a deploy is picked up without the
+ * user clearing cache. A reload only happens inside `applyUpdate()` after a
+ * real `controllerchange` (the prompt decides when that is safe).
  */
 
 const SKIP_WAITING = { type: 'SKIP_WAITING' };
 const CONTROLLER_CHANGE_TIMEOUT_MS = 10000;
+const UPDATE_CHECK_INTERVAL_MS = 45 * 60 * 1000;
 
 let initialized = false;
 let boundContainer = null;
@@ -32,6 +35,8 @@ let activatingPromise = null;
 let pendingResolve = null;
 let pendingTimeout = null;
 let reloaded = false;
+let updateTimer = null;
+let visibilityHandler = null;
 
 function setState(next) {
   currentState = next;
@@ -110,6 +115,45 @@ function watchInstalling(reg) {
 }
 
 /**
+ * Ask the browser to re-fetch /sw.js now. Because the built sw.js changes
+ * on every deploy, this is what surfaces a waiting worker (and the update
+ * prompt / auto-apply) without anyone clearing cache.
+ */
+export function checkForUpdate() {
+  try {
+    const result = registration?.update?.();
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+    return result;
+  } catch (_error) {
+    return undefined;
+  }
+}
+
+function startPeriodicUpdateChecks() {
+  stopPeriodicUpdateChecks();
+  if (typeof setInterval === 'function') {
+    updateTimer = setInterval(checkForUpdate, UPDATE_CHECK_INTERVAL_MS);
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    visibilityHandler = () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    };
+    document.addEventListener('visibilitychange', visibilityHandler);
+  }
+}
+
+function stopPeriodicUpdateChecks() {
+  if (updateTimer !== null) {
+    clearInterval(updateTimer);
+    updateTimer = null;
+  }
+  if (visibilityHandler && typeof document !== 'undefined' && document.removeEventListener) {
+    document.removeEventListener('visibilitychange', visibilityHandler);
+  }
+  visibilityHandler = null;
+}
+
+/**
  * Register the service worker (once) and wire update detection.
  *
  * @param {{ container?: object, win?: object }} [options]
@@ -139,6 +183,10 @@ export function initServiceWorkerUpdates({ container = navigator.serviceWorker, 
       if (reg.waiting) {
         notifyWaiting(reg);
       }
+
+      // Cek update berkala + saat tab kembali terlihat, bukan hanya load.
+      startPeriodicUpdateChecks();
+      checkForUpdate();
 
       if (typeof reg.addEventListener === 'function') {
         reg.addEventListener('updatefound', () => watchInstalling(reg));
@@ -221,5 +269,6 @@ export function __resetPwaUpdateManagerForTests() {
   lastNotified = { sw: null, id: 0 };
   notifyCounter = 0;
   reloaded = false;
+  stopPeriodicUpdateChecks();
   clearActivation();
 }

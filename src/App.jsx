@@ -7,6 +7,7 @@ import KaryawanTransaksi from '@/components/KaryawanTransaksi';
 import LiveClock from '@/components/LiveClock';
 import TabErrorBoundary from '@/components/TabErrorBoundary';
 import { resolveStorageUrl } from '@/lib/storageUrl';
+import { APP_VERSION } from '@/lib/appVersion';
 
 // Code splitting: tab selain form/input dimuat saat pertama dibuka,
 // supaya bundle awal (yang dipakai karyawan untuk Input) tetap ringan.
@@ -595,6 +596,7 @@ function App() {
                     {session?.user?.user_metadata?.full_name || session?.user?.email}
                   </p>
                   <p className="pt-0.5 text-xs text-slate-500">{displayRole}</p>
+                    <p className="pt-0.5 text-[11px] text-slate-400">Versi aplikasi: {APP_VERSION}</p>
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem

@@ -10,7 +10,8 @@ import { checkAppUpdate } from '@/utils/checkAppUpdate';
 import { initServiceWorkerUpdates } from '@/lib/pwaUpdateManager';
 import PwaUpdatePrompt from '@/components/PwaUpdatePrompt';
 
-// Establish the version baseline without delaying or reloading the current page.
+// Cek versi server; kalau lebih baru, picu update service worker.
+// PwaUpdatePrompt menerapkan otomatis saat form bersih, menunggu saat dirty.
 void checkAppUpdate();
 
 ReactDOM.createRoot(document.getElementById('root')).render(
