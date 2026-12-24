@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import {
   Users, UserPlus, Search, Edit2, Trash2, Shield, User,
   Phone, Mail, Check, X, MoreVertical, ChevronDown, Filter,
@@ -141,6 +142,8 @@ const UserManagementModern = () => {
         });
         if (error) throw error;
         toast({ title: "User berhasil diperbarui ✅" });
+        logActivityAsync('Ubah User', `${formData.full_name} (${selectedUser.email}) role: ${selectedUser.role} → ${normalizeRole(formData.role)}`,
+          { target_user_id: selectedUser.id, before: { full_name: selectedUser.full_name, role: selectedUser.role }, after: { full_name: formData.full_name, role: normalizeRole(formData.role) } });
       } else {
         // Create User
         const { error } = await supabase.rpc('admin_create_user', {
@@ -153,6 +156,8 @@ const UserManagementModern = () => {
         });
         if (error) throw error;
         toast({ title: "User berhasil ditambahkan ✅" });
+        logActivityAsync('Tambah User', `${formData.full_name} (${formData.email}) role: ${normalizeRole(formData.role)}`,
+          { email: formData.email, role: normalizeRole(formData.role) });
       }
       setIsFormOpen(false);
       fetchUsers();
@@ -172,6 +177,8 @@ const UserManagementModern = () => {
       });
       if (error) throw error;
       toast({ title: "User berhasil dihapus" });
+      logActivityAsync('Hapus User', `${selectedUser.full_name} (${selectedUser.email})`,
+        { target_user_id: selectedUser.id, role: selectedUser.role });
       setIsDeleting(false);
       setSelectedUser(null);
       fetchUsers();
@@ -201,6 +208,8 @@ const UserManagementModern = () => {
       });
       if (error) throw error;
       toast({ title: `Semua perangkat ${selectedUser.full_name} berhasil logout` });
+      logActivityAsync('Logout Semua Perangkat User', `${selectedUser.full_name} (${selectedUser.email})`,
+        { target_user_id: selectedUser.id });
       setIsSigningOut(false);
       setSelectedUser(null);
     } catch (error) {
@@ -240,6 +249,9 @@ const UserManagementModern = () => {
         if (error) throw error;
       }
       await refreshAllAssignments();
+      logActivityAsync('Ubah Assignment Lokasi',
+        `${selectedUser.full_name}: ${locationName} ${isAssigned ? 'dicabut' : 'ditambahkan'}`,
+        { target_user_id: selectedUser.id, location_name: locationName, assigned: !isAssigned });
     } catch (error) {
       toast({ title: 'Gagal mengubah assignment', description: error.message, variant: 'destructive' });
       try {

@@ -5,6 +5,7 @@ import { toast } from '@/components/ui/use-toast';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import EditTransaksiModal from '@/components/EditTransaksiModal';
 import ManajemenDeposit from '@/components/ManajemenDeposit';
 import { addDays, addMonths, format, startOfDay, startOfMonth } from 'date-fns';
@@ -279,6 +280,7 @@ const DashboardPemasukan = () => {
 
   const handleDelete = async (id) => {
     if (!window.confirm('Yakin ingin menghapus transaksi ini?')) return;
+    const beforeDelete = transaksiList.find((t) => t.id === id) || null;
     const { data, error } = await supabase.rpc('delete_transaction_cascade', { p_transaction_id: id });
     if (error) {
       toast({ title: 'Gagal menghapus', description: error.message, variant: 'destructive' });
@@ -297,6 +299,9 @@ const DashboardPemasukan = () => {
         toast({ title: 'Penghapusan belum sinkron', description: 'Data masih terdeteksi di database, coba muat ulang.', variant: 'destructive' });
       } else {
         toast({ title: `Transaksi dihapus${removedInfo}` });
+        logActivityAsync('Hapus Transaksi',
+          `Customer: ${beforeDelete?.customer_name || '-'}, Lokasi: ${beforeDelete?.apartment_location || '-'} - ${beforeDelete?.room_number || '-'}`,
+          { transaction_id: id, before: beforeDelete });
       }
       loadTransaksi(currentPage);
     }
@@ -342,6 +347,9 @@ const DashboardPemasukan = () => {
     }
 
     toast({ title: 'Transaksi diperbarui ✅' });
+    logActivityAsync('Edit Transaksi',
+      `Customer: ${updateData.customer_name || editingTransaksi?.customer_name || '-'}, Lokasi: ${updateData.apartment_location || editingTransaksi?.apartment_location || '-'} - ${updateData.room_number || editingTransaksi?.room_number || '-'}`,
+      { transaction_id: updatedTransaksi.id, before: editingTransaksi, after: updateData });
     setEditingTransaksi(null);
     loadTransaksi(currentPage);
   };
@@ -462,6 +470,8 @@ Diinput oleh: ${transaksi.input_by || '-'} (Shift: ${transaksi.shift || '-'})`;
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'Transaksi');
       XLSX.writeFile(workbook, `Laporan_Transaksi_${startDate}_${endDate}.xlsx`);
+      logActivityAsync('Export Excel', `Export transaksi ${startDate} s/d ${endDate}: ${dataToExport.length} baris`,
+        { export_type: 'transaksi', rows: dataToExport.length, filter_type: filterType, lokasi, shift });
     } catch (err) {
       toast({ title: 'Gagal ekspor', description: err.message, variant: 'destructive' });
     }

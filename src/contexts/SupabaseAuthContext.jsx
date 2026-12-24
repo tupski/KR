@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useState, useCallback, use
 
 import { supabase } from '@/lib/customSupabaseClient';
 import { toast } from '@/components/ui/use-toast';
+import { logActivity, logActivityAsync } from '@/lib/activityLog';
+import { DEVICE_ID_KEY, DEVICE_NAME_KEY } from '@/lib/deviceIdentity';
 
 const AuthContext = createContext(undefined);
 
@@ -221,6 +223,11 @@ export const AuthProvider = ({ children }) => {
 
   const signIn = useCallback(async (email, password) => {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (!error) {
+      // Sekali per login eksplisit (bukan refresh/token) — identitas
+      // perangkat menempel otomatis lewat helper.
+      logActivityAsync('Login', `Login: ${email}`);
+    }
     if (error) {
       toast({ variant: 'destructive', title: 'Sign in Failed', description: error.message || 'Something went wrong' });
     }
@@ -230,13 +237,21 @@ export const AuthProvider = ({ children }) => {
   const signOut = useCallback(async () => {
     try {
       setLoading(true);
+      // Catat logout selagi sesi masih hidup (RPC butuh auth.uid()),
+      // tapi jangan sampai menggantung proses logout.
+      await Promise.race([
+        logActivity('Logout', 'Logout dari aplikasi'),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]).catch(() => {});
       await supabase.auth.signOut();
     } catch (e) {
       console.error('Signout error:', e);
     } finally {
       // Jangan reload — biarkan onAuthStateChange('SIGNED_OUT') handle redirect
       // supaya form state tidak hilang dan tidak ada flash reload
-      const itemsToKeep = ['app_version'];
+      // Identitas perangkat dipertahankan melewati logout: HP yang sama
+      // harus tetap dikenali sebagai perangkat yang sama di log.
+      const itemsToKeep = ['app_version', DEVICE_ID_KEY, DEVICE_NAME_KEY];
       Object.keys(localStorage).forEach(key => {
         if (!itemsToKeep.includes(key)) localStorage.removeItem(key);
       });

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import { 
   Settings, Save, RefreshCw, Smartphone, 
   AlertTriangle, CheckCircle, Megaphone, 
@@ -69,6 +70,8 @@ const GlobalSettings = () => {
       if (error) throw error;
 
       toast({ title: "Pengaturan disimpan! ✅", description: "Perubahan telah diterapkan ke seluruh sistem." });
+      logActivityAsync('Ubah Setting Global', `Setting diperbarui: ${Object.keys(settings).join(', ')}`,
+        { settings: { ...settings } });
     } catch (error) {
       console.error('Error saving settings:', error);
       toast({ title: "Gagal menyimpan", description: error.message, variant: "destructive" });

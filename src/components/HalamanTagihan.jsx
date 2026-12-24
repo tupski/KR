@@ -4,6 +4,7 @@ import { FileText, PlusCircle, Calendar, CheckCircle, History, ChevronDown, Chev
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import { uploadToVercelBlob } from '@/lib/vercelBlobUpload';
 import { resolveStorageUrl } from '@/lib/storageUrl';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
@@ -415,6 +416,9 @@ const TagihanBulanan = ({ onDataUpdate }) => {
           ? "Tagihan lunas. Tagihan periode berikutnya otomatis dibuat."
           : "Tagihan telah dipindahkan ke riwayat dan dicatat di pengeluaran.",
       });
+      logActivityAsync('Pembayaran Tagihan',
+        `Tagihan ${selectedTagihan.apartment_location} - ${selectedTagihan.room_number} lunas`,
+        { tagihan_id: selectedTagihan.id, amount: selectedTagihan.amount, next_tagihan_id: rpcData?.next_tagihan_id ?? null });
       setSelectedTagihan(null);
       setBuktiBayarFile(null);
       unpaidQuery.refresh();
@@ -972,6 +976,9 @@ const TagihanFee = ({ onDataUpdate }) => {
 
       const inserted = rpcData?.items_inserted ?? transactions.length;
       toast({ title: "Pembayaran fee berhasil ✅", description: `${marketingName} • ${inserted} customer` });
+      logActivityAsync('Pembayaran Fee Marketing',
+        `Fee ${marketingName}: ${inserted} customer`,
+        { marketing_name: marketingName, items: inserted, transaction_ids: transactionIds });
 
       setConfirmOpen(false);
       setPendingPayAction(null);
@@ -1962,6 +1969,9 @@ const Pengeluaran = ({ onDataUpdate }) => {
         room_number: ''
       });
       toast({ title: "✅ Pengeluaran berhasil dicatat!" });
+      logActivityAsync('Tambah Pengeluaran',
+        `${newExpense.nama_pengeluaran}: Rp${deformatRupiah(newExpense.jumlah).toLocaleString('id-ID')}`,
+        { category: finalCategory, apartment_location: newExpense.apartment_location || null, room_number: newExpense.room_number || null, amount: deformatRupiah(newExpense.jumlah), tanggal: newExpense.tanggal });
       refreshExpenses();
       refreshCategorySummary();
       onDataUpdate();
@@ -1975,6 +1985,7 @@ const Pengeluaran = ({ onDataUpdate }) => {
       toast({ title: "Gagal menghapus", description: error.message, variant: "destructive" });
     } else {
       toast({ title: "Pengeluaran dihapus" });
+      logActivityAsync('Hapus Pengeluaran', `Pengeluaran ID ${id} dihapus`, { pengeluaran_id: id });
       refreshExpenses();
       refreshCategorySummary();
       onDataUpdate();
@@ -2031,6 +2042,8 @@ const Pengeluaran = ({ onDataUpdate }) => {
       XLSX.writeFile(workbook, `Laporan_Pengeluaran_${filters.dateFrom}_${filters.dateTo}.xlsx`);
 
       toast({ title: "Export berhasil!", description: `${filteredData.length} data diexport.` });
+      logActivityAsync('Export Excel', `Export pengeluaran: ${filteredData.length} baris`,
+        { export_type: 'pengeluaran', rows: filteredData.length, date_from: filters.dateFrom, date_to: filters.dateTo });
     } catch (err) {
       toast({ title: "Gagal export", description: err.message, variant: "destructive" });
     }

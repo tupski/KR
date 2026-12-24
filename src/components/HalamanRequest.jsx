@@ -4,6 +4,7 @@ import { Send, PlusCircle, ChevronDown, Check, X, History, MessageCircle } from 
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivity, logActivityAsync } from '@/lib/activityLog';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 
@@ -90,11 +91,7 @@ const HalamanRequest = () => {
             toast({ title: "Gagal mengirim request", description: error.message, variant: "destructive" });
         } else {
             // Log activity
-            await supabase.rpc('log_activity', {
-                p_action: 'Kirim Request',
-                p_details: `${request_type} oleh ${employee_name} untuk lokasi ${apartment_location}`,
-                p_metadata: { request_type, apartment_location }
-            });
+            logActivityAsync('Kirim Request', `${request_type} oleh ${employee_name} untuk lokasi ${apartment_location}`, { request_type, apartment_location });
 
             toast({ title: "✅ Request berhasil dikirim!" });
             setIsFormOpen(false);
@@ -117,11 +114,7 @@ const HalamanRequest = () => {
             toast({ title: "Request tidak berubah", description: "Kemungkinan dibatasi RLS. Jalankan update policy SQL terbaru.", variant: "destructive" });
         } else {
             // Log activity
-            await supabase.rpc('log_activity', {
-                p_action: 'Update Status Request',
-                p_details: `Request ID ${id} diubah statusnya menjadi ${status}`,
-                p_metadata: { request_id: id, new_status: status }
-            });
+            logActivityAsync('Update Status Request', `Request ID ${id} diubah statusnya menjadi ${status}`, { request_id: id, new_status: status });
 
             toast({ title: `Request ${status === 'Approved' ? 'disetujui' : 'ditolak'}!`, className: status === 'Approved' ? 'bg-green-500 text-white' : 'bg-red-500 text-white' });
             loadRequests();

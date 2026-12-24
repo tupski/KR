@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/customSupabaseClient';
+import { logActivityAsync } from '@/lib/activityLog';
 import { 
   Building2, DoorOpen, Plus, Search, Edit2, Trash2, 
   MapPin, Check, X, ChevronRight, LayoutGrid, ArrowLeft,
@@ -109,6 +110,7 @@ const LocationRoomManager = () => {
         if (error) throw error;
       }
       toast({ title: "Apartemen berhasil disimpan ✅" });
+      logActivityAsync(locForm.id ? 'Ubah Lokasi' : 'Tambah Lokasi', locForm.name, { location_id: locForm.id || null });
       setIsLocDialogOpen(false);
       fetchData();
     } catch (error) {
@@ -127,6 +129,7 @@ const LocationRoomManager = () => {
         if (error) throw error;
       }
       toast({ title: "Kamar berhasil disimpan ✅" });
+      logActivityAsync(roomForm.id ? 'Ubah Kamar' : 'Tambah Kamar', `${roomForm.lokasi} - ${roomForm.name}`, { room_id: roomForm.id || null });
       setIsRoomDialogOpen(false);
       fetchData();
     } catch (error) {
@@ -141,6 +144,8 @@ const LocationRoomManager = () => {
       const { error } = await supabase.from(table).delete().eq('id', deleteTarget.id);
       if (error) throw error;
       toast({ title: "Berhasil dihapus" });
+      logActivityAsync(deleteTarget.type === 'location' ? 'Hapus Lokasi' : 'Hapus Kamar',
+        deleteTarget.name || String(deleteTarget.id), { target_id: deleteTarget.id });
       setIsDeleting(false);
       if (deleteTarget.type === 'location' && selectedLocation?.id === deleteTarget.id) {
         setCurrentView('apartments');
