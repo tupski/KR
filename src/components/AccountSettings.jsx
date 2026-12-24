@@ -19,6 +19,7 @@ import { uploadToVercelBlob } from '@/lib/vercelBlobUpload';
 import { compressImageFile } from '@/lib/compressImage';
 import { isPushSupported, registerPushSubscription, saveSubscriptionToSupabase } from '@/lib/pushClient';
 import { NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
+import { resolveStorageUrl } from '@/lib/storageUrl';
 
 const DEFAULT_AVATAR = '/logo-kr-transparent-square.png';
 
@@ -42,7 +43,7 @@ export default function AccountSettings({ open, onOpenChange }) {
   const [signOutDialogOpen, setSignOutDialogOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
-  const displayAvatar = avatarUrl || user?.user_metadata?.avatar_url || DEFAULT_AVATAR;
+  const displayAvatar = resolveStorageUrl(avatarUrl || user?.user_metadata?.avatar_url) || DEFAULT_AVATAR;
   const roleLabel = userRole === 'super_admin' ? 'Super Admin' : userRole === 'admin' ? 'Admin' : 'Karyawan';
 
   const vapidPublicKey = useMemo(() => import.meta.env.VITE_VAPID_PUBLIC_KEY || '', []);

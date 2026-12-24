@@ -8,7 +8,6 @@ import { supabase } from '@/lib/customSupabaseClient';
 import EditTransaksiModal from '@/components/EditTransaksiModal';
 import ManajemenDeposit from '@/components/ManajemenDeposit';
 import { addDays, addMonths, format, startOfDay, startOfMonth } from 'date-fns';
-import * as XLSX from 'xlsx';
 import PinInput from '@/components/PinInput';
 import { resolveStorageUrl } from '@/lib/storageUrl';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
@@ -458,6 +457,7 @@ Diinput oleh: ${transaksi.input_by || '-'} (Shift: ${transaksi.shift || '-'})`;
         'Diinput Oleh': t.input_by,
       }));
 
+      const XLSX = await import('xlsx');
       const worksheet = XLSX.utils.json_to_sheet(dataToExport);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'Transaksi');

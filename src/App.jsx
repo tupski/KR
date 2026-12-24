@@ -1,17 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useDisableAutoReload } from '@/hooks/usePageVisibility';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Camera, CalendarDays, Megaphone, TrendingUp, Trophy, PieChart, DoorOpen, FileText, Send, MoreHorizontal, Settings, LogOut } from 'lucide-react';
 import FormTransaksi from '@/components/FormTransaksiModern';
 import KaryawanTransaksi from '@/components/KaryawanTransaksi';
-import DashboardPemasukan from '@/components/DashboardPemasukan';
-import RankingMarketing from '@/components/RankingMarketing';
-import OmsetChart from '@/components/OmsetChart';
-import KetersediaanKamar from '@/components/KetersediaanKamar';
-import HalamanTagihan from '@/components/HalamanTagihan';
-import HalamanRequest from '@/components/HalamanRequest';
-import SuperAdminDashboard from '@/components/SuperAdminDashboard';
-import AnalyticsDashboard from '@/components/AnalyticsDashboard';
+import LiveClock from '@/components/LiveClock';
+import TabErrorBoundary from '@/components/TabErrorBoundary';
+import { resolveStorageUrl } from '@/lib/storageUrl';
+
+// Code splitting: tab selain form/input dimuat saat pertama dibuka,
+// supaya bundle awal (yang dipakai karyawan untuk Input) tetap ringan.
+const DashboardPemasukan = lazy(() => import('@/components/DashboardPemasukan'));
+const RankingMarketing = lazy(() => import('@/components/RankingMarketing'));
+const OmsetChart = lazy(() => import('@/components/OmsetChart'));
+const KetersediaanKamar = lazy(() => import('@/components/KetersediaanKamar'));
+const HalamanTagihan = lazy(() => import('@/components/HalamanTagihan'));
+const HalamanRequest = lazy(() => import('@/components/HalamanRequest'));
+const SuperAdminDashboard = lazy(() => import('@/components/SuperAdminDashboard'));
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import Auth from '@/components/Auth';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -93,19 +98,55 @@ function App() {
   const [isMaintenance, setIsMaintenance] = useState(false);
   const [appName, setAppName] = useState('Kakarama Room');
 
-  // Live clock — ticks every second
-  const [now, setNow] = useState(() => new Date());
+  // Foto profil header. Sumber kebenaran: user_profiles.avatar_url
+  // (diisi AccountSettings saat upload), fallback user_metadata.avatar_url.
+  // Sebelumnya header hanya membaca user_metadata mentah tanpa
+  // resolveStorageUrl, jadi foto yang hanya tersimpan di user_profiles —
+  // atau URL blob privat yang harus lewat proxy /api/blob — tampil
+  // kosong/putih sampai Pengaturan dibuka (di sana profil dimuat dari
+  // user_profiles). Sekarang profil dimuat sejak login, dan cookie
+  // blob-session dipastikan terpasang dulu sebelum <img> meminta
+  // /api/blob, supaya request pertama tidak kena 401 lalu tidak di-retry.
+  const [headerAvatar, setHeaderAvatar] = useState(null);
+  const sessionUserId = session?.user?.id;
+  const sessionAccessToken = session?.access_token;
+  const metadataAvatar = session?.user?.user_metadata?.avatar_url;
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const liveDateTime = useMemo(() => {
-    const opts = { timeZone: 'Asia/Jakarta', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' };
-    const dateStr = now.toLocaleDateString('id-ID', opts);
-    const timeStr = now.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false });
-    return `${dateStr} — ${timeStr} WIB`;
-  }, [now]);
+    if (!sessionUserId) {
+      setHeaderAvatar(null);
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      if (sessionAccessToken) {
+        try {
+          await fetch('/api/blob-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ access_token: sessionAccessToken }),
+            credentials: 'same-origin',
+          });
+        } catch (_e) {
+          // Preview/dev tanpa API routes: abaikan, fallback tetap tampil.
+        }
+      }
+      let profileAvatar = null;
+      try {
+        const { data } = await supabase
+          .from('user_profiles')
+          .select('avatar_url')
+          .eq('id', sessionUserId)
+          .maybeSingle();
+        profileAvatar = data?.avatar_url || null;
+      } catch (_e) {
+        // Gagal ambil profil: pakai metadata saja.
+      }
+      if (!cancelled) {
+        setHeaderAvatar(resolveStorageUrl(profileAvatar || metadataAvatar || null));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [sessionUserId, sessionAccessToken, metadataAvatar]);
 
   useEffect(() => {
     const fetchSettings = async () => {
@@ -494,13 +535,13 @@ function App() {
             <div className="flex flex-col leading-tight">
               <span className="text-sm font-bold tracking-wide text-white sm:text-base">{appName}</span>
               {/* Mobile: tanggal & jam di bawah nama app */}
-              <span className="text-[10px] font-medium text-white/80 sm:hidden">{liveDateTime}</span>
+              <LiveClock className="text-[10px] font-medium text-white/80 sm:hidden" />
             </div>
           </div>
 
           {/* Desktop: tanggal & jam di tengah */}
           <div className="hidden sm:flex absolute left-1/2 -translate-x-1/2 items-center">
-            <span className="text-sm font-semibold text-white/90 whitespace-nowrap tracking-wide">{liveDateTime}</span>
+            <LiveClock className="text-sm font-semibold text-white/90 whitespace-nowrap tracking-wide" />
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -543,7 +584,7 @@ function App() {
               <DropdownMenuTrigger asChild>
                 <button className="rounded-full ring-offset-2 focus:outline-none focus:ring-2 focus:ring-cyan-500">
                   <Avatar className="h-9 w-9">
-                    <AvatarImage src={session?.user?.user_metadata?.avatar_url} alt={session?.user?.email} />
+                    <AvatarImage src={headerAvatar || undefined} alt={session?.user?.email} />
                     <AvatarFallback>{session?.user?.email?.charAt(0)?.toUpperCase() || 'U'}</AvatarFallback>
                   </Avatar>
                 </button>
@@ -630,7 +671,11 @@ function App() {
             seluruh component saat pindah tab, yang menyebabkan form & foto hilang. */}
         <AnimatePresence mode="sync">
           <motion.div key={activeTab} initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97 }} transition={{ duration: 0.15 }}>
-            {renderContent()}
+            <TabErrorBoundary key={activeTab}>
+              <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center text-sm font-medium text-slate-500">Memuat halaman…</div>}>
+                {renderContent()}
+              </Suspense>
+            </TabErrorBoundary>
           </motion.div>
         </AnimatePresence>
 
