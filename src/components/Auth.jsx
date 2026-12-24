@@ -103,6 +103,11 @@ const Auth = () => {
                 className="w-full max-w-sm mx-auto bg-white/10 backdrop-blur-lg rounded-2xl shadow-2xl p-8"
             >
                 <div className="text-center mb-8">
+                    <img
+                        src="/logo-kr-transparent-square.png"
+                        alt="Logo Kakarama Room"
+                        className="h-24 w-auto mx-auto mb-4 brightness-0 invert"
+                    />
                     <h1 className="text-3xl font-bold text-white">KakaRama Room</h1>
                     <small className="text-gray-300">Masuk menggunakan akun karyawan/admin KakaRama Room</small>
                 </div>
