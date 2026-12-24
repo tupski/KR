@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FileText, PlusCircle, Calendar, CheckCircle, History, ChevronDown, ChevronRight, Eye, Share2, Trash2, Coins, Search, Download, Building2, DoorOpen, Tag, AlertCircle, Pencil, Repeat } from 'lucide-react';
-import * as XLSX from 'xlsx';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
@@ -2025,6 +2024,7 @@ const Pengeluaran = ({ onDataUpdate }) => {
         'Keterangan': e.keterangan || '-'
       }));
 
+      const XLSX = await import('xlsx');
       const worksheet = XLSX.utils.json_to_sheet(exportData);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'Pengeluaran');

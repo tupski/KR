@@ -356,18 +356,29 @@ const KetersediaanKamar = () => {
     setLoading(true);
     
     // Optimasi: Ambil transaksi dari 3 hari terakhir saja untuk performa,
-    // ATAU yang checkout_at nya masih null (masih aktif).
+    // ATAU yang checkout_at nya masih null (masih aktif) tapi checkin-nya
+    // maksimal 7 hari terakhir. Sewa terpanjang 24 jam/fullday, jadi
+    // transaksi belum-checkout yang checkin-nya lebih tua dari 7 hari
+    // tidak mungkin masih menempati kamar — sebelumnya cabang
+    // checkout_at.is.null tanpa batas menarik seluruh riwayat lama.
+    // checkin_at bisa null (data lama): fallback created_at, sama seperti
+    // getActiveTransaction/calcEndAt yang memakai checkin_at || created_at.
     const threeDaysAgo = new Date();
     threeDaysAgo.setDate(threeDaysAgo.getDate() - 3);
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
     const [{ data: allRooms, error: roomsError }, { data: transactions, error: transError }, { data: paidFees, error: paidError }, { data: assignments }] = await Promise.all([
       supabase.from('nomor_kamar').select('*').order('lokasi').order('name'),
       supabase.from('transactions')
         .select('id, created_at, checkin_at, rental_duration, apartment_location, room_number, customer_name, checkout_at, user_id, cash_amount, transfer_amount, transfer_to, marketing_name, input_by, shift, deposit_cash, deposit_transfer, deposit_returned_at, marketing_fee')
-        .or(`checkin_at.gt.${threeDaysAgo.toISOString()},checkout_at.is.null`)
+        .or(`checkin_at.gt.${threeDaysAgo.toISOString()},and(checkout_at.is.null,checkin_at.gt.${sevenDaysAgo.toISOString()}),and(checkout_at.is.null,checkin_at.is.null,created_at.gt.${sevenDaysAgo.toISOString()})`)
         .order('checkin_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false }),
-      supabase.from('tagihan_fee_lunas').select('marketing_name, paid_at'),
+      // feePaid di bawah hanya mencocokkan paid_at pada tanggal yang
+      // sama dengan checkin transaksi aktif (maks. beberapa hari lalu),
+      // jadi riwayat fee sepanjang masa tidak perlu ditarik.
+      supabase.from('tagihan_fee_lunas').select('marketing_name, paid_at').gte('paid_at', threeDaysAgo.toISOString()),
       supabase.from('user_location_assignments').select('location_name').eq('user_id', user?.id)
     ]);
 
