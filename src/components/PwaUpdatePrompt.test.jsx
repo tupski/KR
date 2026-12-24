@@ -7,6 +7,12 @@ const dismissUpdateMock = vi.fn();
 const getStateMock = vi.fn();
 const subscribeMock = vi.fn();
 
+const isFormDirtyMock = vi.fn();
+vi.mock('@/utils/checkAppUpdate', () => ({
+  isFormDirty: () => isFormDirtyMock(),
+  getAppUpdateState: () => ({ currentVersion: 'lama', pendingVersion: 'baru' }),
+}));
+
 vi.mock('@/lib/pwaUpdateManager', () => ({
   applyUpdate: (...args) => applyUpdateMock(...args),
   dismissUpdate: (...args) => dismissUpdateMock(...args),
@@ -33,6 +39,7 @@ describe('PwaUpdatePrompt', () => {
     dismissUpdateMock.mockReset();
     subscribeMock.mockReset().mockImplementation(() => () => {});
     getStateMock.mockReset();
+    isFormDirtyMock.mockReset().mockReturnValue(true);
     PwaUpdatePrompt = await loadComponent();
   });
 
@@ -46,6 +53,22 @@ describe('PwaUpdatePrompt', () => {
     renderPrompt(PwaUpdatePrompt);
 
     expect(screen.queryByText('Update baru tersedia')).toBeNull();
+  });
+
+  it('auto-applies with a brief notice when the form is clean', async () => {
+    vi.useFakeTimers();
+    isFormDirtyMock.mockReturnValue(false);
+    getStateMock.mockReturnValue(available);
+    renderPrompt(PwaUpdatePrompt);
+
+    expect(screen.getByText(/aplikasi akan dimuat ulang/)).toBeTruthy();
+    expect(screen.queryByText('Update baru tersedia')).toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(applyUpdateMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 
   it('renders title, description and both buttons when an update is available', () => {
