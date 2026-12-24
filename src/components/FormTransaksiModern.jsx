@@ -11,7 +11,7 @@ import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { uploadToVercelBlob } from '@/lib/vercelBlobUpload';
 import { compressImageFile } from '@/lib/compressImage';
 import ImageViewerModal from '@/components/ImageViewerModal';
-import { calcEndAt, getActiveTransaction, getRentalConfig, capitalizeWords } from '@/lib/roomUtils';
+import { buildKamarOptions, buildLokasiOptions, calcEndAt, findOverlappingTransaction, getActiveTransaction, getRentalConfig, capitalizeWords, isBackdatedCheckIn } from '@/lib/roomUtils';
 import DayInfoBanner from '@/components/DayInfoBanner';
 import { cancelScheduledAppReload, FORM_DIRTY_STORAGE_PREFIX } from '@/utils/checkAppUpdate';
 
@@ -268,30 +268,24 @@ const FormTransaksiModern = ({
     fetchRefs();
   }, [effectiveRole, user?.id]);
 
+  // Mode input mundur: jam check-in sudah lewat lebih dari grace (30 menit,
+  // lihat isBackdatedCheckIn) dari sekarang, untuk menginput data lama yang
+  // ketinggalan. Di mode ini semua lokasi & unit terbuka untuk dipilih
+  // walaupun sekarang penuh/terisi, karena saat tamu lama check-in kamar
+  // masih kosong. Pilihan lokasi/kamar yang sudah terpilih tidak di-reset
+  // saat mode berubah; validasi submit di bawah yang menjaga konsistensi.
+  const isBackdateMode = isBackdatedCheckIn(parseCheckInDate(formData.checkinAt));
+  const selectedRoomOccupiedNow = Boolean(
+    formData.lokasiApartemen && formData.nomorKamar &&
+    occupiedMap[`${formData.lokasiApartemen}__${formData.nomorKamar}`]
+  );
   const lokasiOptions = useMemo(
-    () =>
-      refs.lokasi.map((x) => {
-        const roomsInLocation = refs.kamar.filter((room) => room.lokasi === x.name);
-        const availableCount = roomsInLocation.filter((room) => !occupiedMap[`${room.lokasi}__${room.name}`]).length;
-        const soldOut = roomsInLocation.length > 0 && availableCount === 0;
-        return {
-          value: x.name,
-          label: soldOut ? `${x.name} (Habis)` : x.name,
-          isDisabled: soldOut,
-        };
-      }),
-    [refs.lokasi, refs.kamar, occupiedMap]
+    () => buildLokasiOptions(refs.lokasi, refs.kamar, occupiedMap, isBackdateMode),
+    [refs.lokasi, refs.kamar, occupiedMap, isBackdateMode]
   );
   const kamarOptions = useMemo(
-    () =>
-      refs.kamar
-        .filter((x) => x.lokasi === formData.lokasiApartemen)
-        .map((x) => {
-          const key = `${x.lokasi}__${x.name}`;
-          const occupied = Boolean(occupiedMap[key]);
-          return { value: x.name, label: occupied ? `${x.name} (Terisi)` : x.name, isDisabled: occupied };
-        }),
-    [refs.kamar, formData.lokasiApartemen, occupiedMap]
+    () => buildKamarOptions(refs.kamar, formData.lokasiApartemen, occupiedMap, isBackdateMode),
+    [refs.kamar, formData.lokasiApartemen, occupiedMap, isBackdateMode]
   );
   const marketingOptions = useMemo(() => refs.marketing.map((x) => ({ value: x.name, label: x.name })), [refs.marketing]);
   const karyawanOptions = useMemo(() => refs.karyawan.map((x) => ({ value: x.name, label: x.name })), [refs.karyawan]);
@@ -386,6 +380,14 @@ const FormTransaksiModern = ({
 
     if (!formData.namaCustomer || !formData.lokasiApartemen || !formData.nomorKamar || !formData.checkinAt || !formData.jenisSewa || !formData.lamaSewa) {
       toast({ title: 'Data wajib belum lengkap', description: 'Isi customer, lokasi, kamar, dan durasi sewa.', variant: 'destructive' });
+      return;
+    }
+    if (!isBackdateMode && selectedRoomOccupiedNow) {
+      toast({
+        title: 'Kamar sedang terisi',
+        description: 'Kamar terpilih sedang dipakai tamu lain. Pilih kamar lain, atau mundurkan jam check-in bila ini input data lama.',
+        variant: 'destructive',
+      });
       return;
     }
     if (requireMarketing && !formData.namaMarketing) {
@@ -487,11 +489,10 @@ const FormTransaksiModern = ({
       if (error) {
         throw new Error('Gagal memeriksa ketersediaan kamar, transaksi belum disimpan. Coba lagi sebentar.');
       }
-      return (data || []).find((tx) => {
-        const existingStart = new Date(tx.checkin_at || tx.created_at);
-        const existingEnd = calcEndAt(tx);
-        return checkInDate < existingEnd && rentalConfig.checkoutDate > existingStart;
-      }) || null;
+      // Tetap berlaku di mode input mundur: data lama yang sah tidak
+      // bentrok dengan transaksi tercatat mana pun, sedangkan overlap
+      // nyata (mis. data sama sudah pernah terinput) tetap ditolak.
+      return findOverlappingTransaction(data || [], checkInDate, rentalConfig.checkoutDate);
     };
 
     const warnRoomConflict = (conflict) => {
@@ -677,6 +678,17 @@ const FormTransaksiModern = ({
           render di sini hanya untuk form standalone agar tidak dobel. */}
       {!embedded && <DayInfoBanner />}
 
+      {isBackdateMode && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+          <p className="font-semibold">Mode input mundur aktif — semua lokasi &amp; unit ditampilkan</p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-800">
+            Jam check-in lebih dari 30 menit yang lalu, jadi kamar yang sekarang terisi pun bisa dipilih
+            untuk menginput data lama. Transaksi yang rentang waktunya bentrok dengan data yang sudah
+            tercatat tetap ditolak. Deposit yang diisi akan tercatat sebagai belum dikembalikan.
+          </p>
+        </div>
+      )}
+
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -718,6 +730,11 @@ const FormTransaksiModern = ({
                   isDisabled={!formData.lokasiApartemen}
                   isClearable
                 />
+                {!isBackdateMode && selectedRoomOccupiedNow && (
+                  <p className="mt-2 text-xs font-medium text-red-600">
+                    Kamar ini sedang terisi. Pilih kamar lain, atau mundurkan jam check-in bila ini input data lama.
+                  </p>
+                )}
               </div>
             </div>
           </SectionCard>
@@ -969,7 +986,7 @@ const FormTransaksiModern = ({
               {formData.jenisSewa === 'TRANSIT' && formData.lamaSewa === 'Custom' && ` (${formData.customSewaJam} jam)`} / {formData.shift || '-'}
             </li>
             <li><span className="font-medium text-slate-900">Jenis sewa:</span> {formData.jenisSewa === 'PER_MALAM' ? 'Per malam' : formData.jenisSewa === 'TRANSIT' ? 'Transit' : '-'}</li>
-            <li><span className="font-medium text-slate-900">Check-in:</span> {previewCheckInDate.toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</li>
+            <li><span className="font-medium text-slate-900">Check-in:</span> {previewCheckInDate.toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}{isBackdateMode ? ' (input mundur)' : ''}</li>
             <li><span className="font-medium text-slate-900">Estimasi checkout:</span> {previewRentalConfig ? previewRentalConfig.checkoutDate.toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-'}</li>
             <li><span className="font-medium text-slate-900">Tunai:</span>{' '}{new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(parseCurrency(formData.tunai))}</li>
             <li><span className="font-medium text-slate-900">Transfer:</span>{' '}{new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(parseCurrency(formData.transfer))}{' '}{formData.transferKe ? `(ke ${formData.transferKe})` : ''}</li>
