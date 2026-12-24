@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
-const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const PAGE_SIZE_OPTIONS = [5, 10, 20, 50, 100];
 
 /**
  * PaginationControls
@@ -27,7 +27,14 @@ const PaginationControls = ({
 }) => {
     if (totalItems === 0) return null;
 
-    const pageOptions = Array.from({ length: totalPages }, (_, i) => i + 1);
+    // Total halaman bisa ribuan (mis. 17 ribu data / 5 per halaman):
+    // jangan render ribuan <option>, cukup jendela di sekitar halaman aktif
+    // plus halaman pertama dan terakhir.
+    const pageOptions = totalPages <= 50
+        ? Array.from({ length: totalPages }, (_, i) => i + 1)
+        : [...new Set([1, 2, currentPage - 2, currentPage - 1, currentPage, currentPage + 1, currentPage + 2, totalPages - 1, totalPages])]
+            .filter((p) => p >= 1 && p <= totalPages)
+            .sort((a, b) => a - b);
 
     return (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 bg-white/50 rounded-xl border text-sm text-gray-600">

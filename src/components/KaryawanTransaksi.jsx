@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, Image as ImageIcon, MessageCircle, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -32,11 +32,22 @@ const FIELD_LABELS = {
 
 const REPORT_FIELDS = Object.keys(FIELD_LABELS);
 
+// Cache riwayat di level modul: ganti tab meng-unmount komponen ini, jadi
+// tanpa cache setiap balik ke tab form data di-fetch ulang dari Supabase dan
+// halaman reset ke 1. Cache ini bertahan selama aplikasi belum di-reload.
+const RIWAYAT_CACHE_TTL_MS = 2 * 60 * 1000;
+let riwayatCache = null;
+
 const KaryawanTransaksi = ({ onRequestNavigate }) => {
   const { user } = useAuth();
-  const [transactions, setTransactions] = useState([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const cached = riwayatCache && user?.id && riwayatCache.userId === user.id ? riwayatCache : null;
+  const [transactions, setTransactions] = useState(cached?.transactions ?? []);
+  const [totalCount, setTotalCount] = useState(cached?.totalCount ?? 0);
+  const [loading, setLoading] = useState(!cached);
+  // Balik dari tab lain dengan cache yang masih segar: tampilkan cache apa
+  // adanya, jangan fetch ulang. Cache basi tetap ditampilkan dulu lalu
+  // di-refresh diam-diam di latar belakang (tanpa spinner).
+  const skipInitialFetchRef = useRef(Boolean(cached && Date.now() - cached.fetchedAt < RIWAYAT_CACHE_TTL_MS));
   const [previewTransaksi, setPreviewTransaksi] = useState(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [reportTransaksi, setReportTransaksi] = useState(null);
@@ -45,8 +56,8 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
   const [reportDraft, setReportDraft] = useState(null);
 
   // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [currentPage, setCurrentPage] = useState(cached?.currentPage ?? 1);
+  const [pageSize, setPageSize] = useState(cached?.pageSize ?? 5);
 
   // ─── Utilitas laporan WhatsApp ──────────────────────────────────────────────
   const getSentMap = () => {
@@ -151,9 +162,9 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
 
   // ─── Data transaksi ─────────────────────────────────────────────────────────
   // Egress: pagination di server (.range) + count, bukan ambil seluruh riwayat.
-  const loadTransactions = useCallback(async (page = currentPage, size = pageSize) => {
+  const loadTransactions = useCallback(async (page = currentPage, size = pageSize, { silent = false } = {}) => {
     if (!user?.id) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     const from = (page - 1) * size;
     const { data, error, count } = await supabase
       .from('transactions')
@@ -162,11 +173,29 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
       .order('created_at', { ascending: false })
       .range(from, from + size - 1);
     if (error) toast({ title: 'Gagal memuat transaksi', description: error.message, variant: 'destructive' });
-    else { setTransactions(data || []); setTotalCount(count || 0); }
+    else {
+      setTransactions(data || []);
+      setTotalCount(count || 0);
+      riwayatCache = {
+        userId: user.id,
+        transactions: data || [],
+        totalCount: count || 0,
+        currentPage: page,
+        pageSize: size,
+        fetchedAt: Date.now(),
+      };
+    }
     setLoading(false);
   }, [user, currentPage, pageSize]);
 
-  useEffect(() => { loadTransactions(); }, [loadTransactions]);
+  useEffect(() => {
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
+      return;
+    }
+    loadTransactions(currentPage, pageSize, { silent: transactions.length > 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadTransactions]);
 
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const paginatedTransactions = transactions;
@@ -209,7 +238,7 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
               requireMarketing={true}
               allowReferenceManagement={false}
               defaultInputBy={user?.user_metadata?.full_name || user?.email || ''}
-              onSuccess={() => { setCurrentPage(1); loadTransactions(1, pageSize); }}
+              onSuccess={() => { if (currentPage === 1) loadTransactions(1, pageSize); else setCurrentPage(1); }}
               embedded={true}
             />
           </div>

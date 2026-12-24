@@ -617,7 +617,9 @@ const FormTransaksiModern = ({
         </header>
       )}
 
-      <DayInfoBanner />
+      {/* Embedded (halaman karyawan) sudah menampilkan banner di level halaman;
+          render di sini hanya untuk form standalone agar tidak dobel. */}
+      {!embedded && <DayInfoBanner />}
 
       <form
         onSubmit={(e) => {
