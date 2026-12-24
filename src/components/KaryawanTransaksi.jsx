@@ -35,6 +35,7 @@ const REPORT_FIELDS = Object.keys(FIELD_LABELS);
 const KaryawanTransaksi = ({ onRequestNavigate }) => {
   const { user } = useAuth();
   const [transactions, setTransactions] = useState([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [previewTransaksi, setPreviewTransaksi] = useState(null);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -149,26 +150,26 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
   };
 
   // ─── Data transaksi ─────────────────────────────────────────────────────────
-  const loadTransactions = useCallback(async () => {
+  // Egress: pagination di server (.range) + count, bukan ambil seluruh riwayat.
+  const loadTransactions = useCallback(async (page = currentPage, size = pageSize) => {
     if (!user?.id) return;
     setLoading(true);
-    const { data, error } = await supabase
+    const from = (page - 1) * size;
+    const { data, error, count } = await supabase
       .from('transactions')
-      .select('id, customer_name, apartment_location, room_number, marketing_name, rental_duration, shift, created_at, checkin_at, checkout_at, input_by, cash_amount, transfer_amount, transfer_to, marketing_fee, deposit_cash, deposit_transfer, ktp_image_url, transfer_proof_url')
+      .select('id, customer_name, apartment_location, room_number, marketing_name, rental_duration, shift, created_at, checkin_at, checkout_at, input_by, cash_amount, transfer_amount, transfer_to, marketing_fee, deposit_cash, deposit_transfer, ktp_image_url, transfer_proof_url', { count: 'exact' })
       .eq('user_id', user.id)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .range(from, from + size - 1);
     if (error) toast({ title: 'Gagal memuat transaksi', description: error.message, variant: 'destructive' });
-    else setTransactions(data || []);
+    else { setTransactions(data || []); setTotalCount(count || 0); }
     setLoading(false);
-  }, [user]);
+  }, [user, currentPage, pageSize]);
 
   useEffect(() => { loadTransactions(); }, [loadTransactions]);
 
-  const totalPages = Math.max(1, Math.ceil(transactions.length / pageSize));
-  const paginatedTransactions = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return transactions.slice(start, start + pageSize);
-  }, [transactions, currentPage, pageSize]);
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const paginatedTransactions = transactions;
 
   const previewViewerItems = useMemo(() => {
     if (!previewTransaksi) return [];
@@ -208,7 +209,7 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
               requireMarketing={true}
               allowReferenceManagement={false}
               defaultInputBy={user?.user_metadata?.full_name || user?.email || ''}
-              onSuccess={loadTransactions}
+              onSuccess={() => { setCurrentPage(1); loadTransactions(1, pageSize); }}
               embedded={true}
             />
           </div>
@@ -218,7 +219,7 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
             <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-4 flex items-center justify-between">
                 <h2 className="text-lg font-semibold text-slate-900">Riwayat Transaksi</h2>
-                <span className="text-xs text-slate-400">{transactions.length} total</span>
+                <span className="text-xs text-slate-400">{totalCount} total</span>
               </div>
 
               {loading ? (
@@ -281,7 +282,7 @@ const KaryawanTransaksi = ({ onRequestNavigate }) => {
                       totalPages={totalPages}
                       onPageChange={setCurrentPage}
                       itemsPerPage={pageSize}
-                      totalItems={transactions.length}
+                      totalItems={totalCount}
                       onPageSizeChange={(s) => { setPageSize(s); setCurrentPage(1); }}
                     />
                   </div>

@@ -26,24 +26,31 @@ const OmsetChart = () => {
   const fetchData = async () => {
     const monthStart = startOfMonth(new Date(`${selectedMonth}-01`));
     const monthEndExclusive = addMonths(monthStart, 1);
-    const { data: transactions, error: transactionsError } = await supabase
-      .from('transactions')
-      .select('apartment_location, cash_amount, transfer_amount, checkin_at, created_at')
-      .gte('checkin_at', monthStart.toISOString())
-      .lt('checkin_at', monthEndExclusive.toISOString());
-    if (transactionsError) {
-      console.error("Error fetching transactions:", transactionsError);
-      return;
-    }
-    
-    const lokasiStats = transactions.reduce((acc, t) => {
-      const omset = (t.cash_amount || 0) + (t.transfer_amount || 0);
-      if (t.apartment_location) {
-        if (!acc[t.apartment_location]) acc[t.apartment_location] = 0;
-        acc[t.apartment_location] += omset;
+    // Egress: agregasi per lokasi di server via RPC (hasil ~1 baris per lokasi).
+    // Fallback ke query lama bila RPC belum dibuat di database.
+    let lokasiStats = {};
+    const { data: rpcRows, error: rpcError } = await supabase.rpc('get_omset_per_lokasi', {
+      p_from_ts: monthStart.toISOString(),
+      p_to_ts: monthEndExclusive.toISOString(),
+    });
+    if (!rpcError && Array.isArray(rpcRows)) {
+      rpcRows.forEach((r) => { if (r.apartment_location) lokasiStats[r.apartment_location] = Number(r.total_omset || 0); });
+    } else {
+      const { data: transactions, error: transactionsError } = await supabase
+        .from('transactions')
+        .select('apartment_location, cash_amount, transfer_amount, checkin_at, created_at')
+        .gte('checkin_at', monthStart.toISOString())
+        .lt('checkin_at', monthEndExclusive.toISOString());
+      if (transactionsError) {
+        console.error("Error fetching transactions:", transactionsError);
+        return;
       }
-      return acc;
-    }, {});
+      lokasiStats = transactions.reduce((acc, t) => {
+        const omset = (t.cash_amount || 0) + (t.transfer_amount || 0);
+        if (t.apartment_location) acc[t.apartment_location] = (acc[t.apartment_location] || 0) + omset;
+        return acc;
+      }, {});
+    }
 
     const chartData = Object.keys(lokasiStats).map(lokasi => ({ name: lokasi, value: lokasiStats[lokasi] })).sort((a, b) => b.value - a.value);
     setOmsetPerLokasi(chartData);
