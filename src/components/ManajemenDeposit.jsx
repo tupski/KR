@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { CheckCircle, Clock, Upload, Search, X, Banknote, Landmark, Wallet } from 'lucide-react';
+import { CheckCircle, Clock, Upload, Search, X, Banknote, Landmark, Wallet, ArrowUpDown } from 'lucide-react';
 import { toast } from '@/components/ui/use-toast';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
 import { supabase } from '@/lib/customSupabaseClient';
 import { resolveStorageUrl } from '@/lib/storageUrl';
 import Select from 'react-select';
+import PaginationControls from '@/components/PaginationControls';
 import { Image as ImageIcon } from 'lucide-react';
 
 // Format date to local date string (YYYY-MM-DD)
@@ -27,8 +28,10 @@ const YESTERDAY = formatDate(new Date(getLocalDate().getTime() - 86400000));
 const SEVEN_DAYS_AGO = formatDate(new Date(getLocalDate().getTime() - 7 * 86400000));
 const THIRTY_DAYS_AGO = formatDate(new Date(getLocalDate().getTime() - 30 * 86400000));
 
-// Batas baris per fetch (egress); total sebenarnya diambil lewat count server.
-const DEPOSIT_FETCH_LIMIT = 500;
+// Ringkasan dihitung dari query ringan terpisah (3 kolom) yang diambil
+// per batch 1000 baris (batas default PostgREST) sampai habis, supaya
+// total tertahan tetap benar walau daftarnya dipaginasi di server.
+const SUMMARY_BATCH_SIZE = 1000;
 const DAY_MS = 86400000;
 
 // Umur deposit sejak transaksi dibuat (created_at, sama dengan tanggal
@@ -65,8 +68,17 @@ const ManajemenDeposit = () => {
   // true setelah user memilih filter tanggal sendiri; selama false, pindah
   // tab menerapkan default tanggal tab tujuan.
   const [dateFilterTouched, setDateFilterTouched] = useState(false);
-  // Total baris di server untuk tab+rentang aktif (sebelum limit & filter client).
-  const [serverTotal, setServerTotal] = useState(null);
+  // Urutan: 'terlama' | 'terbaru'. Default per tab selama belum dipilih
+  // sendiri: belum-kembali = terlama (aging), sudah-kembali = terbaru.
+  const [sortOrder, setSortOrder] = useState('terlama');
+  const [sortTouched, setSortTouched] = useState(false);
+  // Search di-debounce supaya tidak query server tiap ketikan.
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  // Total baris hasil filter di server (count exact query halaman).
+  const [totalCount, setTotalCount] = useState(0);
+  // Ringkasan seluruh hasil filter (bukan cuma halaman aktif).
+  const [summary, setSummary] = useState({ totalCash: 0, totalTransfer: 0, totalAll: 0, count: 0, overdueCount: 0, truncated: false });
+  const [allLocations, setAllLocations] = useState([]);
   const [showDateFilter, setShowDateFilter] = useState(false);
   const [showLocationRoomFilter, setShowLocationRoomFilter] = useState(false);
 
@@ -77,7 +89,12 @@ const ManajemenDeposit = () => {
   // Reset pagination when filters or tab change
   useEffect(() => {
     setCurrentPage(1);
-  }, [tabDeposit, searchName, depositType, selectedLocations, selectedRooms, dateFrom, dateTo]);
+  }, [tabDeposit, searchName, depositType, selectedLocations, selectedRooms, dateFrom, dateTo, sortOrder]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchName.trim()), 400);
+    return () => clearTimeout(t);
+  }, [searchName]);
 
   // Default tanggal per tab selama user belum memilih filter sendiri:
   // belum-kembali = semua (tanpa batas), sudah-kembali = 30 hari.
@@ -96,6 +113,12 @@ const ManajemenDeposit = () => {
   const handleTabChange = (tab) => {
     setTabDeposit(tab);
     if (!dateFilterTouched) applyTabDateDefault(tab);
+    if (!sortTouched) setSortOrder(tab === 'belum' ? 'terlama' : 'terbaru');
+  };
+
+  const handleSortChange = (order) => {
+    setSortTouched(true);
+    setSortOrder(order);
   };
 
   // Quick date filter button click
@@ -148,41 +171,108 @@ const ManajemenDeposit = () => {
     }
   };
 
-  // Egress: filter tab + rentang tanggal didorong ke server, bukan ambil
-  // seluruh deposit sepanjang masa lalu difilter di browser.
-  const loadDeposits = useCallback(async () => {
-    setLoading(true);
+  // Semua filter + urutan + paginasi didorong ke server (.range + count
+  // exact), bukan fetch 500 baris lalu potong di client — deposit di
+  // tengah tidak lagi hilang dan totalnya jujur.
+  // Kolom tanggal acuan: tab belum = created_at ("Masuk" + umur deposit),
+  // tab sudah = deposit_returned_at ("Dikembalikan"), konsisten dengan
+  // tanggal yang ditampilkan kartu dan filter rentang tanggal.
+  const buildDepositQuery = useCallback((selectCols, withCount = false) => {
     let query = supabase
       .from('transactions')
-      .select('id, customer_name, room_number, apartment_location, deposit_cash, deposit_transfer, created_at, deposit_returned_at, deposit_refund_proof_url, marketing_name, input_by', { count: 'exact' })
+      .select(selectCols, withCount ? { count: 'exact' } : undefined)
       .or('deposit_cash.gt.0,deposit_transfer.gt.0');
-    const fromIso = dateFrom ? new Date(dateFrom + 'T00:00:00').toISOString() : null;
-    const toIso = dateTo ? new Date(dateTo + 'T23:59:59').toISOString() : null;
-    if (tabDeposit === 'belum') {
-      query = query.is('deposit_returned_at', null);
-      if (fromIso) query = query.gte('created_at', fromIso);
-      if (toIso) query = query.lte('created_at', toIso);
-    } else {
-      query = query.not('deposit_returned_at', 'is', null);
-      if (fromIso) query = query.gte('deposit_returned_at', fromIso);
-      if (toIso) query = query.lte('deposit_returned_at', toIso);
+    const dateCol = tabDeposit === 'belum' ? 'created_at' : 'deposit_returned_at';
+    if (tabDeposit === 'belum') query = query.is('deposit_returned_at', null);
+    else query = query.not('deposit_returned_at', 'is', null);
+    if (dateFrom) query = query.gte(dateCol, new Date(dateFrom + 'T00:00:00').toISOString());
+    if (dateTo) query = query.lte(dateCol, new Date(dateTo + 'T23:59:59').toISOString());
+    if (debouncedSearch) {
+      // Sanitasi karakter khusus PostgREST/ILIKE dari input user.
+      const term = debouncedSearch.replace(/[%_,()\\]/g, ' ').trim();
+      if (term) query = query.or(`customer_name.ilike.%${term}%,marketing_name.ilike.%${term}%`);
     }
-    // Belum-kembali: tertua dulu (deposit aging). Sudah-kembali: terbaru dulu.
-    const { data, error, count } = await query
-      .order('created_at', { ascending: tabDeposit === 'belum' })
-      .limit(DEPOSIT_FETCH_LIMIT);
+    // Deposit campuran (tunai+transfer) muncul di kedua filter, sama
+    // seperti perilaku client-side sebelumnya.
+    if (depositType === 'TUNAI') query = query.gt('deposit_cash', 0);
+    if (depositType === 'TRANSFER') query = query.gt('deposit_transfer', 0);
+    if (selectedLocations.length > 0) query = query.in('apartment_location', selectedLocations);
+    if (selectedRooms.length > 0) query = query.in('room_number', selectedRooms);
+    return query;
+  }, [tabDeposit, dateFrom, dateTo, debouncedSearch, depositType, selectedLocations, selectedRooms]);
+
+  const loadDeposits = useCallback(async () => {
+    setLoading(true);
+    const sortCol = tabDeposit === 'belum' ? 'created_at' : 'deposit_returned_at';
+    const from = (currentPage - 1) * itemsPerPage;
+    const { data, error, count } = await buildDepositQuery(
+      'id, customer_name, room_number, apartment_location, deposit_cash, deposit_transfer, created_at, deposit_returned_at, deposit_refund_proof_url, marketing_name, input_by',
+      true
+    )
+      .order(sortCol, { ascending: sortOrder === 'terlama' })
+      .order('id', { ascending: sortOrder === 'terlama' })
+      .range(from, from + itemsPerPage - 1);
     if (error) {
       toast({ title: 'Gagal memuat deposit', description: error.message, variant: 'destructive' });
     } else {
       setDeposits(data || []);
-      setServerTotal(typeof count === 'number' ? count : null);
+      setTotalCount(typeof count === 'number' ? count : 0);
     }
     setLoading(false);
-  }, [tabDeposit, dateFrom, dateTo]);
+  }, [buildDepositQuery, tabDeposit, sortOrder, currentPage, itemsPerPage]);
 
   useEffect(() => {
     loadDeposits();
   }, [loadDeposits]);
+
+  // Ringkasan seluruh hasil filter: query ringan 3 kolom, diambil per
+  // batch sampai habis. Tidak ikut berubah saat ganti halaman/urutan.
+  const loadSummary = useCallback(async () => {
+    let totalCash = 0;
+    let totalTransfer = 0;
+    let overdueCount = 0;
+    let fetched = 0;
+    let total = null;
+    let truncated = false;
+    for (let offset = 0; ; offset += SUMMARY_BATCH_SIZE) {
+      const { data, error, count } = await buildDepositQuery(
+        'deposit_cash, deposit_transfer, created_at',
+        offset === 0
+      ).range(offset, offset + SUMMARY_BATCH_SIZE - 1);
+      if (error) { truncated = true; break; }
+      if (offset === 0 && typeof count === 'number') total = count;
+      const rows = data || [];
+      rows.forEach((t) => {
+        totalCash += t.deposit_cash || 0;
+        totalTransfer += t.deposit_transfer || 0;
+        if (tabDeposit === 'belum' && getDepositAge(t.created_at).overdue) overdueCount += 1;
+      });
+      fetched += rows.length;
+      if (rows.length < SUMMARY_BATCH_SIZE) break;
+      if (total !== null && fetched >= total) break;
+    }
+    if (total !== null && fetched < total) truncated = true;
+    setSummary({
+      totalCash,
+      totalTransfer,
+      totalAll: totalCash + totalTransfer,
+      count: total !== null ? total : fetched,
+      overdueCount,
+      truncated,
+    });
+  }, [buildDepositQuery, tabDeposit]);
+
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
+
+  // Opsi lokasi dari tabel master, bukan dari baris yang sedang tampil.
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase.from('lokasi_apartemen').select('name').order('name');
+      setAllLocations((data || []).map((l) => l.name).filter(Boolean));
+    })();
+  }, []);
 
   // Load rooms when locations change
   useEffect(() => {
@@ -204,9 +294,8 @@ const ManajemenDeposit = () => {
 
   // Available locations for multi-select
   const locationOptions = useMemo(() => {
-    const locs = [...new Set(deposits.map((t) => t.apartment_location).filter(Boolean))].sort();
-    return [{ value: '', label: 'Semua Lokasi' }, ...locs.map((l) => ({ value: l, label: l }))];
-  }, [deposits]);
+    return [{ value: '', label: 'Semua Lokasi' }, ...allLocations.map((l) => ({ value: l, label: l }))];
+  }, [allLocations]);
 
   // Room options for multi-select (filter by selected locations)
   const roomOptions = useMemo(() => {
@@ -252,81 +341,13 @@ const ManajemenDeposit = () => {
     setSelectedRooms(selected ? selected.map((s) => s.value) : []);
   };
 
-  const filteredDeposits = useMemo(() => {
-    return deposits.filter((t) => {
-      // Tab filter
-      if (tabDeposit === 'belum' && t.deposit_returned_at !== null) return false;
-      if (tabDeposit === 'sudah' && t.deposit_returned_at === null) return false;
+  const totalPages = Math.max(1, Math.ceil(totalCount / itemsPerPage));
 
-      // Name search (customer_name or marketing_name)
-      if (searchName.trim()) {
-        const search = searchName.trim().toLowerCase();
-        const matchCustomer = (t.customer_name || '').toLowerCase().includes(search);
-        const matchMarketing = (t.marketing_name || '').toLowerCase().includes(search);
-        if (!matchCustomer && !matchMarketing) return false;
-      }
-
-      // Deposit type filter
-      const hasCash = (t.deposit_cash || 0) > 0;
-      const hasTransfer = (t.deposit_transfer || 0) > 0;
-      if (depositType === 'TUNAI' && !hasCash) return false;
-      if (depositType === 'TRANSFER' && !hasTransfer) return false;
-
-      // Location filter (multi-select)
-      if (selectedLocations.length > 0 && !selectedLocations.includes(t.apartment_location)) return false;
-
-      // Room filter (multi-select)
-      if (selectedRooms.length > 0 && !selectedRooms.includes(t.room_number)) return false;
-
-      // Date range filter - untuk tab 'belum' gunakan created_at, untuk tab 'sudah' gunakan deposit_returned_at
-      if (tabDeposit === 'belum') {
-        const comparisonDate = new Date(t.created_at);
-        const fromDate = dateFrom ? new Date(dateFrom + 'T00:00:00') : null;
-        const toDate = dateTo ? new Date(dateTo + 'T23:59:59') : null;
-        
-        if (fromDate && comparisonDate < fromDate) return false;
-        if (toDate && comparisonDate > toDate) return false;
-      } else if (tabDeposit === 'sudah') {
-        // Pastikan deposit_returned_at tidak null
-        if (!t.deposit_returned_at) return false;
-        
-        const comparisonDate = new Date(t.deposit_returned_at);
-        const fromDate = dateFrom ? new Date(dateFrom + 'T00:00:00') : null;
-        const toDate = dateTo ? new Date(dateTo + 'T23:59:59') : null;
-        
-        if (fromDate && comparisonDate < fromDate) return false;
-        if (toDate && comparisonDate > toDate) return false;
-      }
-
-      return true;
-    });
-  }, [deposits, tabDeposit, searchName, depositType, selectedLocations, selectedRooms, dateFrom, dateTo]);
-
-  // Pagination logic
-  const paginatedDeposits = useMemo(() => {
-    const startIndex = (currentPage - 1) * itemsPerPage;
-    const endIndex = startIndex + itemsPerPage;
-    return filteredDeposits.slice(startIndex, endIndex);
-  }, [filteredDeposits, currentPage, itemsPerPage]);
-
-  const totalPages = Math.ceil(filteredDeposits.length / itemsPerPage);
-
-  // Summary totals
-  const summary = useMemo(() => {
-    let totalCash = 0;
-    let totalTransfer = 0;
-    filteredDeposits.forEach((t) => {
-      totalCash += t.deposit_cash || 0;
-      totalTransfer += t.deposit_transfer || 0;
-    });
-    return {
-      totalCash,
-      totalTransfer,
-      totalAll: totalCash + totalTransfer,
-      count: filteredDeposits.length,
-      overdueCount: filteredDeposits.filter((t) => getDepositAge(t.created_at).overdue).length,
-    };
-  }, [filteredDeposits]);
+  // Kalau halaman aktif melewati total (mis. setelah deposit dikembalikan),
+  // mundur ke halaman terakhir.
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
 
   // Format tanggal untuk ditampilkan
   const formatDateDisplay = (dateStr) => {
@@ -350,7 +371,7 @@ const ManajemenDeposit = () => {
   const summaryTitle = useMemo(() => {
     if (quickDateFilter === 'semua' || (!dateFrom && !dateTo)) {
       return tabDeposit === 'belum'
-        ? 'Semua deposit belum kembali (tanpa batas tanggal), tertua dulu'
+        ? `Semua deposit belum kembali (tanpa batas tanggal), ${sortOrder} dulu`
         : 'Semua deposit dikembalikan (tanpa batas tanggal)';
     }
     const fromFormatted = formatDateDisplay(dateFrom);
@@ -359,7 +380,7 @@ const ManajemenDeposit = () => {
       return `Tanggal: ${fromFormatted}`;
     }
     return `Tanggal: ${fromFormatted} - ${toFormatted}`;
-  }, [dateFrom, dateTo, quickDateFilter, tabDeposit]);
+  }, [dateFrom, dateTo, quickDateFilter, tabDeposit, sortOrder]);
 
   const formatRupiah = (val) =>
     new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(val || 0);
@@ -395,6 +416,7 @@ const ManajemenDeposit = () => {
       setSelectedTx(null);
       setFileBukti(null);
       loadDeposits();
+      loadSummary();
     } catch (err) {
       toast({ title: 'Gagal mengembalikan deposit', description: err.message, variant: 'destructive' });
     } finally {
@@ -409,10 +431,12 @@ const ManajemenDeposit = () => {
     setSelectedRooms([]);
     setDateFilterTouched(false);
     applyTabDateDefault(tabDeposit);
+    setSortTouched(false);
+    setSortOrder(tabDeposit === 'belum' ? 'terlama' : 'terbaru');
   };
 
   const defaultQuickDateFilter = tabDeposit === 'belum' ? 'semua' : '30hari';
-  const hasActiveFilters = searchName || depositType !== 'ALL' || selectedLocations.length > 0 || selectedRooms.length > 0 || quickDateFilter !== defaultQuickDateFilter;
+  const hasActiveFilters = searchName || depositType !== 'ALL' || selectedLocations.length > 0 || selectedRooms.length > 0 || quickDateFilter !== defaultQuickDateFilter || sortTouched;
 
   return (
     <div className="space-y-4">
@@ -472,6 +496,29 @@ const ManajemenDeposit = () => {
               <option value="TUNAI">Tunai</option>
               <option value="TRANSFER">Transfer</option>
             </select>
+          </div>
+        </div>
+
+        {/* Urutan */}
+        <div>
+          <label className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+            <ArrowUpDown className="h-3 w-3" /> Urutan {tabDeposit === 'belum' ? '(tanggal masuk)' : '(tanggal dikembalikan)'}
+          </label>
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+            {[
+              { key: 'terlama', label: 'Terlama dulu' },
+              { key: 'terbaru', label: 'Terbaru dulu' },
+            ].map((btn) => (
+              <button
+                key={btn.key}
+                onClick={() => handleSortChange(btn.key)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                  sortOrder === btn.key ? 'bg-indigo-500 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -540,7 +587,7 @@ const ManajemenDeposit = () => {
         {/* Lokasi + Nomor Kamar Filter */}
         <div>
           <div className="flex items-center justify-between mb-2">
-            <label className="block text-[11px] font-semibold text-slate-500">Rentang Tanggal</label>
+            <label className="block text-[11px] font-semibold text-slate-500">Lokasi & Nomor Kamar</label>
             <button
               onClick={() => setShowLocationRoomFilter(!showLocationRoomFilter)}
               className="text-[10px] text-slate-500 hover:text-slate-700"
@@ -595,9 +642,9 @@ const ManajemenDeposit = () => {
             {tabDeposit === 'belum' && summary.overdueCount > 0 && (
               <span className="font-bold text-red-600"> • {summary.overdueCount} deposit &gt;24 jam</span>
             )}
-            {serverTotal !== null && serverTotal > deposits.length && (
+            {summary.truncated && (
               <span className="block font-semibold text-amber-700">
-                Menampilkan {deposits.length} dari {serverTotal} data (batas {DEPOSIT_FETCH_LIMIT}, {tabDeposit === 'belum' ? 'tertua' : 'terbaru'} dulu) — total nominal hanya dari data yang tampil.
+                Total nominal mungkin belum mencakup semua data (query ringkasan terpotong).
               </span>
             )}
           </p>
@@ -629,13 +676,13 @@ const ManajemenDeposit = () => {
       </div>
 
       {/* Deposit List */}
-      <div className="space-y-3">
-        {loading ? (
+      <div className={`space-y-3 transition-opacity ${loading && deposits.length > 0 ? 'opacity-50 pointer-events-none' : ''}`}>
+        {loading && deposits.length === 0 ? (
           <p className="py-10 text-center text-sm text-slate-500">Memuat data deposit...</p>
-        ) : filteredDeposits.length === 0 ? (
+        ) : !loading && deposits.length === 0 ? (
           <p className="py-10 text-center text-sm text-slate-500">Tidak ada deposit di kategori ini.</p>
         ) : (
-          paginatedDeposits.map((tx) => {
+          deposits.map((tx) => {
             const totalDep = (tx.deposit_cash || 0) + (tx.deposit_transfer || 0);
             const hasCash = (tx.deposit_cash || 0) > 0;
             const hasTransfer = (tx.deposit_transfer || 0) > 0;
@@ -735,92 +782,21 @@ const ManajemenDeposit = () => {
       </div>
 
       {/* Pagination Controls */}
-      {!loading && filteredDeposits.length > 0 && (
-        <div className="rounded-2xl border bg-white p-4 shadow-sm">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-            {/* Items per page dropdown */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-600 font-medium">Tampilkan:</span>
-              <select
-                value={itemsPerPage}
-                onChange={(e) => {
-                  setItemsPerPage(Number(e.target.value));
-                  setCurrentPage(1);
-                }}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium bg-white hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value={10}>10</option>
-                <option value={20}>20</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
-              <span className="text-xs text-slate-600">
-                dari <span className="font-bold text-slate-900">{filteredDeposits.length}</span> data
-              </span>
-            </div>
-
-            {/* Page navigation */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
-                disabled={currentPage === 1}
-                className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition-all ${
-                  currentPage === 1
-                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                    : 'bg-indigo-500 text-white hover:bg-indigo-600 shadow-sm'
-                }`}
-              >
-                ← Prev
-              </button>
-
-              {/* Page numbers */}
-              <div className="flex items-center gap-1">
-                {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-                  let pageNum;
-                  if (totalPages <= 5) {
-                    pageNum = i + 1;
-                  } else if (currentPage <= 3) {
-                    pageNum = i + 1;
-                  } else if (currentPage >= totalPages - 2) {
-                    pageNum = totalPages - 4 + i;
-                  } else {
-                    pageNum = currentPage - 2 + i;
-                  }
-
-                  return (
-                    <button
-                      key={pageNum}
-                      onClick={() => setCurrentPage(pageNum)}
-                      className={`rounded-lg px-3 py-1.5 text-sm font-bold transition-all ${
-                        currentPage === pageNum
-                          ? 'bg-indigo-500 text-white shadow-sm'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {pageNum}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
-                disabled={currentPage === totalPages}
-                className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition-all ${
-                  currentPage === totalPages
-                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                    : 'bg-indigo-500 text-white hover:bg-indigo-600 shadow-sm'
-                }`}
-              >
-                Next →
-              </button>
-            </div>
-
-            {/* Current page info */}
-            <div className="text-xs text-slate-600">
-              Halaman <span className="font-bold text-slate-900">{currentPage}</span> dari <span className="font-bold text-slate-900">{totalPages}</span>
-            </div>
-          </div>
+      {totalCount > 0 && (
+        <div className="space-y-1.5">
+          <PaginationControls
+            currentPage={currentPage}
+            totalPages={totalPages}
+            onPageChange={setCurrentPage}
+            itemsPerPage={itemsPerPage}
+            totalItems={totalCount}
+            onPageSizeChange={(size) => { setItemsPerPage(size); setCurrentPage(1); }}
+          />
+          <p className="text-center text-[11px] text-slate-500">
+            Menampilkan {(currentPage - 1) * itemsPerPage + 1}–{Math.min(currentPage * itemsPerPage, totalCount)} dari {totalCount} data
+            {' • '}Halaman {currentPage} dari {totalPages}
+            {loading && ' • Memuat…'}
+          </p>
         </div>
       )}
 
