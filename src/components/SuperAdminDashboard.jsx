@@ -7,7 +7,6 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Badge } from './ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
-import { toast } from 'sonner';
 
 // Admin Components
 import UserManagementModern from './admin/UserManagementModern';

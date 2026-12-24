@@ -2,7 +2,6 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from '@/App';
 import '@/index.css';
-import { BrowserRouter } from 'react-router-dom';
 import { Toaster } from '@/components/ui/toaster';
 import { AuthProvider } from '@/contexts/SupabaseAuthContext';
 import { Analytics } from '@vercel/analytics/react';
@@ -15,15 +14,13 @@ import PwaUpdatePrompt from '@/components/PwaUpdatePrompt';
 void checkAppUpdate();
 
 ReactDOM.createRoot(document.getElementById('root')).render(
-  <BrowserRouter>
-    <AuthProvider>
-      <App />
-      <PwaUpdatePrompt />
-      <Toaster />
-      <Analytics />
-      <SpeedInsights />
-    </AuthProvider>
-  </BrowserRouter>
+  <AuthProvider>
+    <App />
+    <PwaUpdatePrompt />
+    <Toaster />
+    <Analytics />
+    <SpeedInsights />
+  </AuthProvider>
 );
 
 // FIX: Jangan register service worker di localhost/dev mode.
