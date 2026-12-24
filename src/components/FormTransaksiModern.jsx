@@ -462,7 +462,57 @@ const FormTransaksiModern = ({
     const checkInDate = parseCheckInDate(formData.checkinAt);
     const rentalConfig = getRentalConfig(formData.jenisSewa, formData.lamaSewa, formData.customSewaJam, checkInDate);
 
+    // Anti double-booking: cek ulang ke server apakah kamar yang sama sudah
+    // punya transaksi yang rentangnya tumpang tindih dengan rentang baru
+    // (checkin_baru < checkout_lama && checkout_baru > checkin_lama).
+    // checkout_at adalah jam rencana keluar dan ditimpa jam aktual saat
+    // checkout awal (KetersediaanKamar), jadi rentang lama yang sudah lewat
+    // otomatis tidak bentrok; checkout lama == checkin baru juga tidak bentrok.
+    // Baris lama dengan checkout_at null dihitung dari checkin + rental_duration
+    // (calcEndAt), sama seperti penentuan kamar terisi di form ini.
+    const findRoomConflict = async () => {
+      const { data, error } = await supabase
+        .from('transactions')
+        .select('id, customer_name, checkin_at, checkout_at, rental_duration, created_at')
+        .eq('apartment_location', formData.lokasiApartemen)
+        .eq('room_number', formData.nomorKamar)
+        .or(`checkin_at.lt.${rentalConfig.checkoutDate.toISOString()},checkin_at.is.null`)
+        .or(`checkout_at.gt.${checkInDate.toISOString()},checkout_at.is.null`)
+        .order('checkin_at', { ascending: false })
+        .limit(10);
+      // Fail-closed: kalau ketersediaan tidak bisa dipastikan, jangan simpan.
+      // Menyimpan transaksi bentrok lebih mahal (dua tamu satu kamar) daripada
+      // meminta karyawan menekan Kirim sekali lagi; draft form tidak hilang.
+      if (error) {
+        throw new Error('Gagal memeriksa ketersediaan kamar, transaksi belum disimpan. Coba lagi sebentar.');
+      }
+      return (data || []).find((tx) => {
+        const existingStart = new Date(tx.checkin_at || tx.created_at);
+        const existingEnd = calcEndAt(tx);
+        return checkInDate < existingEnd && rentalConfig.checkoutDate > existingStart;
+      }) || null;
+    };
+
+    const warnRoomConflict = (conflict) => {
+      const fmt = (d) => d.toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+      const existingStart = new Date(conflict.checkin_at || conflict.created_at);
+      const existingEnd = calcEndAt(conflict);
+      toast({
+        title: 'Kamar bentrok, transaksi tidak disimpan',
+        description: `Kamar ${formData.nomorKamar} di ${formData.lokasiApartemen} sudah ada transaksi${conflict.customer_name ? ` (${conflict.customer_name})` : ''} ${fmt(existingStart)} – ${fmt(existingEnd)}. Pilih kamar lain atau ubah jam check-in.`,
+        variant: 'destructive',
+      });
+      setShowConfirmModal(false);
+    };
+
     try {
+      // Cek awal sebelum upload file agar gagal cepat; cek ulang tepat
+      // sebelum insert di bawah untuk mempersempit celah balapan antar karyawan.
+      const earlyConflict = await findRoomConflict();
+      if (earlyConflict) {
+        warnRoomConflict(earlyConflict);
+        return;
+      }
       const [ktpUrl, transferProofUrl] = await Promise.all([
         uploadFile(ktpFile, 'ktp_images'),
         uploadFile(buktiTransferFile, 'transfer_proofs'),
@@ -487,6 +537,11 @@ const FormTransaksiModern = ({
         ktp_image_url: ktpUrl,
         transfer_proof_url: transferProofUrl,
       };
+      const conflict = await findRoomConflict();
+      if (conflict) {
+        warnRoomConflict(conflict);
+        return;
+      }
       const { data: insertedTx, error: insertError } = await supabase
         .from('transactions')
         .insert(payload)

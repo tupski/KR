@@ -27,6 +27,21 @@ const YESTERDAY = formatDate(new Date(getLocalDate().getTime() - 86400000));
 const SEVEN_DAYS_AGO = formatDate(new Date(getLocalDate().getTime() - 7 * 86400000));
 const THIRTY_DAYS_AGO = formatDate(new Date(getLocalDate().getTime() - 30 * 86400000));
 
+// Batas baris per fetch (egress); total sebenarnya diambil lewat count server.
+const DEPOSIT_FETCH_LIMIT = 500;
+const DAY_MS = 86400000;
+
+// Umur deposit sejak transaksi dibuat (created_at, sama dengan tanggal
+// "Masuk" yang ditampilkan kartu dan urutan server tab belum-kembali).
+const getDepositAge = (createdAt) => {
+  const ageMs = Date.now() - new Date(createdAt).getTime();
+  if (!Number.isFinite(ageMs) || ageMs < 0) return { label: 'baru', overdue: false };
+  const overdue = ageMs > DAY_MS;
+  if (ageMs < 3600000) return { label: `${Math.max(Math.floor(ageMs / 60000), 1)} menit`, overdue };
+  if (ageMs < DAY_MS) return { label: `${Math.floor(ageMs / 3600000)} jam`, overdue };
+  return { label: `${Math.floor(ageMs / DAY_MS)} hari`, overdue };
+};
+
 const ManajemenDeposit = () => {
   const [tabDeposit, setTabDeposit] = useState('belum');
   const [deposits, setDeposits] = useState([]);
@@ -41,9 +56,17 @@ const ManajemenDeposit = () => {
   const [depositType, setDepositType] = useState('ALL');
   const [selectedLocations, setSelectedLocations] = useState([]);
   const [selectedRooms, setSelectedRooms] = useState([]);
-  const [quickDateFilter, setQuickDateFilter] = useState('30hari');
-  const [dateFrom, setDateFrom] = useState(THIRTY_DAYS_AGO);
-  const [dateTo, setDateTo] = useState(DATE_TODAY);
+  // Tab belum-kembali (tab awal) default TANPA batas tanggal agar deposit
+  // tertua yang paling berisiko tidak tersembunyi di balik filter 30 hari.
+  // Tab sudah-kembali tetap default 30 hari; lihat handleTabChange.
+  const [quickDateFilter, setQuickDateFilter] = useState('semua');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  // true setelah user memilih filter tanggal sendiri; selama false, pindah
+  // tab menerapkan default tanggal tab tujuan.
+  const [dateFilterTouched, setDateFilterTouched] = useState(false);
+  // Total baris di server untuk tab+rentang aktif (sebelum limit & filter client).
+  const [serverTotal, setServerTotal] = useState(null);
   const [showDateFilter, setShowDateFilter] = useState(false);
   const [showLocationRoomFilter, setShowLocationRoomFilter] = useState(false);
 
@@ -56,14 +79,39 @@ const ManajemenDeposit = () => {
     setCurrentPage(1);
   }, [tabDeposit, searchName, depositType, selectedLocations, selectedRooms, dateFrom, dateTo]);
 
+  // Default tanggal per tab selama user belum memilih filter sendiri:
+  // belum-kembali = semua (tanpa batas), sudah-kembali = 30 hari.
+  const applyTabDateDefault = (tab) => {
+    if (tab === 'belum') {
+      setQuickDateFilter('semua');
+      setDateFrom('');
+      setDateTo('');
+    } else {
+      setQuickDateFilter('30hari');
+      setDateFrom(THIRTY_DAYS_AGO);
+      setDateTo(DATE_TODAY);
+    }
+  };
+
+  const handleTabChange = (tab) => {
+    setTabDeposit(tab);
+    if (!dateFilterTouched) applyTabDateDefault(tab);
+  };
+
   // Quick date filter button click
   const handleQuickDateFilter = (filter) => {
+    setDateFilterTouched(true);
     setQuickDateFilter(filter);
     // Selalu hitung tanggal saat tombol diklik, bukan dari state
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     
     switch (filter) {
+      case 'semua': {
+        setDateFrom('');
+        setDateTo('');
+        break;
+      }
       case 'hariini': {
         const todayStr = formatDate(today);
         setDateFrom(todayStr);
@@ -106,7 +154,7 @@ const ManajemenDeposit = () => {
     setLoading(true);
     let query = supabase
       .from('transactions')
-      .select('id, customer_name, room_number, apartment_location, deposit_cash, deposit_transfer, created_at, deposit_returned_at, deposit_refund_proof_url, marketing_name, input_by')
+      .select('id, customer_name, room_number, apartment_location, deposit_cash, deposit_transfer, created_at, deposit_returned_at, deposit_refund_proof_url, marketing_name, input_by', { count: 'exact' })
       .or('deposit_cash.gt.0,deposit_transfer.gt.0');
     const fromIso = dateFrom ? new Date(dateFrom + 'T00:00:00').toISOString() : null;
     const toIso = dateTo ? new Date(dateTo + 'T23:59:59').toISOString() : null;
@@ -119,11 +167,15 @@ const ManajemenDeposit = () => {
       if (fromIso) query = query.gte('deposit_returned_at', fromIso);
       if (toIso) query = query.lte('deposit_returned_at', toIso);
     }
-    const { data, error } = await query.order('created_at', { ascending: false });
+    // Belum-kembali: tertua dulu (deposit aging). Sudah-kembali: terbaru dulu.
+    const { data, error, count } = await query
+      .order('created_at', { ascending: tabDeposit === 'belum' })
+      .limit(DEPOSIT_FETCH_LIMIT);
     if (error) {
       toast({ title: 'Gagal memuat deposit', description: error.message, variant: 'destructive' });
     } else {
       setDeposits(data || []);
+      setServerTotal(typeof count === 'number' ? count : null);
     }
     setLoading(false);
   }, [tabDeposit, dateFrom, dateTo]);
@@ -272,6 +324,7 @@ const ManajemenDeposit = () => {
       totalTransfer,
       totalAll: totalCash + totalTransfer,
       count: filteredDeposits.length,
+      overdueCount: filteredDeposits.filter((t) => getDepositAge(t.created_at).overdue).length,
     };
   }, [filteredDeposits]);
 
@@ -285,21 +338,20 @@ const ManajemenDeposit = () => {
 
   // Quick date label
   const quickDateLabel = {
+    semua: 'Semua',
     hariini: 'Hari Ini',
     kemarin: 'Kemarin',
     '7hari': '7 Hari Terakhir',
+    '30hari': '30 Hari Terakhir',
     custom: 'Custom',
   };
 
   // Judul ringkasan dinamis
   const summaryTitle = useMemo(() => {
-    if (quickDateFilter !== 'custom') {
-      const fromFormatted = formatDateDisplay(dateFrom);
-      const toFormatted = formatDateDisplay(dateTo);
-      if (dateFrom === dateTo) {
-        return `Tanggal: ${fromFormatted}`;
-      }
-      return `Tanggal: ${fromFormatted} - ${toFormatted}`;
+    if (quickDateFilter === 'semua' || (!dateFrom && !dateTo)) {
+      return tabDeposit === 'belum'
+        ? 'Semua deposit belum kembali (tanpa batas tanggal), tertua dulu'
+        : 'Semua deposit dikembalikan (tanpa batas tanggal)';
     }
     const fromFormatted = formatDateDisplay(dateFrom);
     const toFormatted = formatDateDisplay(dateTo);
@@ -307,7 +359,7 @@ const ManajemenDeposit = () => {
       return `Tanggal: ${fromFormatted}`;
     }
     return `Tanggal: ${fromFormatted} - ${toFormatted}`;
-  }, [dateFrom, dateTo, quickDateFilter]);
+  }, [dateFrom, dateTo, quickDateFilter, tabDeposit]);
 
   const formatRupiah = (val) =>
     new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(val || 0);
@@ -355,19 +407,19 @@ const ManajemenDeposit = () => {
     setDepositType('ALL');
     setSelectedLocations([]);
     setSelectedRooms([]);
-    setQuickDateFilter('30hari');
-    setDateFrom(THIRTY_DAYS_AGO);
-    setDateTo(DATE_TODAY);
+    setDateFilterTouched(false);
+    applyTabDateDefault(tabDeposit);
   };
 
-  const hasActiveFilters = searchName || depositType !== 'ALL' || selectedLocations.length > 0 || selectedRooms.length > 0 || quickDateFilter !== '30hari';
+  const defaultQuickDateFilter = tabDeposit === 'belum' ? 'semua' : '30hari';
+  const hasActiveFilters = searchName || depositType !== 'ALL' || selectedLocations.length > 0 || selectedRooms.length > 0 || quickDateFilter !== defaultQuickDateFilter;
 
   return (
     <div className="space-y-4">
       {/* Tab */}
       <div className="flex gap-2">
         <button
-          onClick={() => setTabDeposit('belum')}
+          onClick={() => handleTabChange('belum')}
           className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-bold transition-all ${
             tabDeposit === 'belum' ? 'bg-amber-500 text-white shadow-md' : 'bg-white text-amber-700 hover:bg-amber-50'
           }`}
@@ -375,7 +427,7 @@ const ManajemenDeposit = () => {
           <Clock className="mb-1 inline h-4 w-4" /> Belum Dikembalikan
         </button>
         <button
-          onClick={() => setTabDeposit('sudah')}
+          onClick={() => handleTabChange('sudah')}
           className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-bold transition-all ${
             tabDeposit === 'sudah' ? 'bg-green-600 text-white shadow-md' : 'bg-white text-green-700 hover:bg-green-50'
           }`}
@@ -438,6 +490,7 @@ const ManajemenDeposit = () => {
             <div className="space-y-2">
               <div className="flex flex-wrap gap-1.5">
                 {[
+                  { key: 'semua', label: 'Semua' },
                   { key: 'hariini', label: 'Hari Ini' },
                   { key: 'kemarin', label: 'Kemarin' },
                   { key: '7hari', label: '7 Hari' },
@@ -465,7 +518,7 @@ const ManajemenDeposit = () => {
                     <input
                       type="date"
                       value={dateFrom}
-                      onChange={(e) => setDateFrom(e.target.value)}
+                      onChange={(e) => { setDateFilterTouched(true); setDateFrom(e.target.value); }}
                       className="w-full rounded-lg border px-3 py-1.5 text-sm"
                     />
                   </div>
@@ -474,7 +527,7 @@ const ManajemenDeposit = () => {
                     <input
                       type="date"
                       value={dateTo}
-                      onChange={(e) => setDateTo(e.target.value)}
+                      onChange={(e) => { setDateFilterTouched(true); setDateTo(e.target.value); }}
                       className="w-full rounded-lg border px-3 py-1.5 text-sm"
                     />
                   </div>
@@ -535,9 +588,19 @@ const ManajemenDeposit = () => {
       }`}>
         <div className="p-4">
           <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">
-            {tabDeposit === 'belum' ? `Ringkasan Total Deposit (${summary.count} cs)` : `Total Deposit Dikembalikan (${summary.count} cs)`}
+            {tabDeposit === 'belum' ? `Total Deposit Tertahan (${summary.count} cs)` : `Total Deposit Dikembalikan (${summary.count} cs)`}
           </h3>
-          <p className="text-[10px] text-slate-500 mb-3">{summaryTitle}</p>
+          <p className="text-[10px] text-slate-500 mb-3">
+            {summaryTitle}
+            {tabDeposit === 'belum' && summary.overdueCount > 0 && (
+              <span className="font-bold text-red-600"> • {summary.overdueCount} deposit &gt;24 jam</span>
+            )}
+            {serverTotal !== null && serverTotal > deposits.length && (
+              <span className="block font-semibold text-amber-700">
+                Menampilkan {deposits.length} dari {serverTotal} data (batas {DEPOSIT_FETCH_LIMIT}, {tabDeposit === 'belum' ? 'tertua' : 'terbaru'} dulu) — total nominal hanya dari data yang tampil.
+              </span>
+            )}
+          </p>
           
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-xl bg-white p-2 text-center border border-slate-200 overflow-hidden">
@@ -576,6 +639,16 @@ const ManajemenDeposit = () => {
             const totalDep = (tx.deposit_cash || 0) + (tx.deposit_transfer || 0);
             const hasCash = (tx.deposit_cash || 0) > 0;
             const hasTransfer = (tx.deposit_transfer || 0) > 0;
+            const depositAge = tabDeposit === 'belum' ? getDepositAge(tx.created_at) : null;
+            const ageBadge = depositAge && (
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                depositAge.overdue
+                  ? 'bg-red-100 text-red-700 border-red-300'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}>
+                {depositAge.label}
+              </span>
+            );
 
             // Determine card style based on deposit type
             let cardBorder = 'border-slate-200';
@@ -604,9 +677,10 @@ const ManajemenDeposit = () => {
               >
                 <div className="flex items-start justify-between">
                   <div className="overflow-hidden">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
                       <h3 className="font-bold text-slate-900 truncate">{tx.customer_name}</h3>
                       {typeBadge}
+                      {ageBadge}
                     </div>
                     <p className="text-xs text-slate-500 truncate">Kamar {tx.room_number} ({tx.apartment_location})</p>
                     <p className="text-xs text-slate-500">Masuk: {formatTime(tx.created_at)}</p>
