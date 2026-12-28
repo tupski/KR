@@ -2,6 +2,7 @@
 /* global process */
 import { createClient } from '@supabase/supabase-js';
 import { createRequire } from 'module';
+import { authorizeCron } from './_lib/cron-auth.js';
 
 const require = createRequire(import.meta.url);
 // web-push is CommonJS; require() is the safest in Vite/Vercel ESM.
@@ -80,13 +81,17 @@ export async function sendPushToAudience({ title, body, url = '/', icon = '/kr-i
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method tidak diizinkan.' });
 
-  const requiredSecret = process.env.NOTIF_CRON_SECRET;
-  const secret = String(req.query?.secret || '');
-  const authHeader = String(req.headers.authorization || '');
-  const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
-  const provided = bearer || secret;
-  if (!requiredSecret) return res.status(500).json({ error: 'Env NOTIF_CRON_SECRET belum diset.' });
-  if (provided !== requiredSecret) return res.status(401).json({ error: 'Unauthorized.' });
+  // Secret khusus route ini: SEND_PUSH_SECRET. Selama env itu belum diset,
+  // fallback transisi ke NOTIF_CRON_SECRET (secret lama bersama
+  // generate-notifications) supaya deploy tidak memutus pemanggil yang ada;
+  // begitu SEND_PUSH_SECRET diset, secret lama TIDAK diterima lagi di sini.
+  // Hanya header Authorization: Bearer — ?secret= tidak diterima.
+  const authorized = authorizeCron(req, res, {
+    route: 'send-push',
+    secrets: [process.env.SEND_PUSH_SECRET || process.env.NOTIF_CRON_SECRET],
+    missingEnvMessage: 'Env SEND_PUSH_SECRET (atau NOTIF_CRON_SECRET selama transisi) belum diset.',
+  });
+  if (!authorized) return;
 
   try {
     const { title, body, url, icon, audience_role, audience_user_id } = req.body || {};
