@@ -51,6 +51,9 @@ Gunakan project Supabase dan Blob khusus development/staging untuk pengujian. Ja
 | `VERCEL_BLOB_STORE_ID` / `VERCEL_BLOB_BASE_URL` | Konfigurasi store untuk proxy Blob |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` | Cloudflare R2 untuk backup database; server-only |
 | `CRON_SECRET` | Secret endpoint cron auto-backup; server-only |
+| `NOTIF_CRON_SECRET` | Secret endpoint `generate-notifications`; server-only, pemanggil mengirim lewat header `Authorization: Bearer` (jangan lewat URL) |
+| `SEND_PUSH_SECRET` | Secret khusus endpoint `send-push`; server-only, header Bearer. Bila belum diset, route fallback sementara ke `NOTIF_CRON_SECRET` — set env ini agar secret terpisah per route |
+| `BLOB_CLEANUP_SECRET` | Secret endpoint `cleanup-blobs` (POST saja, `days` minimum 30); server-only, header Bearer |
 
 Supabase URL dan publishable key juga dapat dikonfigurasi lewat alias server `SUPABASE_URL` dan `SUPABASE_ANON_KEY`. Lihat [`.env.example`](.env.example) sebagai titik awal; jangan commit file `.env`, token, atau kredensial akun. Semua variabel berprefix `VITE_` dapat terekspos dalam bundle frontend.
 

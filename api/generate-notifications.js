@@ -1,7 +1,8 @@
 /* eslint-env node */
 /* global process */
 import { createClient } from '@supabase/supabase-js';
-import { sendPushToAudience } from './send-push';
+import { sendPushToAudience } from './send-push.js'; // ekstensi wajib ESM Node; tanpa .js function crash saat load
+import { authorizeCron } from './_lib/cron-auth.js';
 
 function parsePositiveInt(value, fallback) {
   const n = Number.parseInt(String(value ?? ''), 10);
@@ -186,13 +187,14 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method tidak diizinkan.' });
   }
 
-  const requiredSecret = process.env.NOTIF_CRON_SECRET;
-  const secret = String(req.query?.secret || '');
-  const authHeader = String(req.headers.authorization || '');
-  const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
-  const provided = bearer || secret;
-  if (!requiredSecret) return res.status(500).json({ error: 'Env NOTIF_CRON_SECRET belum diset.' });
-  if (provided !== requiredSecret) return res.status(401).json({ error: 'Unauthorized.' });
+  // Hanya header Authorization: Bearer — ?secret= tidak diterima (URL
+  // tercatat di log). Workflow notif-cron mengirim header ini.
+  const authorized = authorizeCron(req, res, {
+    route: 'generate-notifications',
+    secrets: [process.env.NOTIF_CRON_SECRET],
+    missingEnvMessage: 'Env NOTIF_CRON_SECRET belum diset.',
+  });
+  if (!authorized) return;
 
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
