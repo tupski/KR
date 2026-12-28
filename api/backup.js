@@ -5,11 +5,12 @@
 // GET  /api/backup?action=download&key= -> unduh file backup
 // POST /api/backup { action: 'backup' } -> backup manual ke R2
 // POST /api/backup { action: 'restore', key, confirm: 'RESTORE' }
+// DELETE /api/backup { key, confirm: 'HAPUS' } -> hapus satu file backup dari R2
 // Auth: JWT Supabase diverifikasi server, role super_admin dari user_roles.
 // Service role hanya dipakai di server. Secret tidak pernah di-response.
 import { createClient } from '@supabase/supabase-js';
 import {
-  createBackup, describeSupabaseKey, downloadBackup, getR2Config, isValidBackupKey,
+  createBackup, deleteBackup, describeSupabaseKey, downloadBackup, getR2Config, isValidBackupKey,
   listBackups, restoreBackup,
 } from './_lib/backup.js';
 
@@ -118,6 +119,22 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, ...result });
       }
       return res.status(400).json({ error: 'Action tidak dikenal.' });
+    }
+
+    if (req.method === 'DELETE') {
+      if (!r2.configured) {
+        return res.status(503).json({ configured: false, missing: r2.missing, error: 'Cloudflare R2 belum terkonfigurasi.' });
+      }
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      if (body.confirm !== 'HAPUS') {
+        return res.status(400).json({ error: 'Konfirmasi hapus tidak valid. Ketik HAPUS untuk melanjutkan.' });
+      }
+      if (!isValidBackupKey(body.key)) {
+        return res.status(400).json({ error: 'Nama file backup tidak valid.' });
+      }
+      await deleteBackup(r2, body.key);
+      console.log(`[backup] file backup dihapus: ${body.key}`);
+      return res.status(200).json({ ok: true, deleted: body.key });
     }
 
     return res.status(405).json({ error: 'Method tidak diizinkan.' });
