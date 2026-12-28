@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/customSupabaseClient';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
 
 // ---------------------------------------------------------------------------
 // In-memory cache (stale-while-revalidate semantics)
@@ -64,7 +65,7 @@ export function useRpcQuery({
   const [lastUpdated, setLastUpdated] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  const isMountedRef = useRef(true);
+  const latestRequest = useLatestRequest();
 
   // Stable JSON of params for useEffect dependency
   const paramsJson = JSON.stringify(params);
@@ -81,7 +82,13 @@ export function useRpcQuery({
   }, [paramsJson]);
 
   useEffect(() => {
-    if (!enabled || !rpcName) return;
+    if (!enabled || !rpcName) {
+      latestRequest.invalidate();
+      return;
+    }
+    // Token diambil sebelum cache ditampilkan juga, supaya refetch latar
+    // untuk filter lama tidak bisa menimpa filter yang lebih baru.
+    const requestToken = latestRequest.begin();
 
     const paramsSnapshot = JSON.parse(paramsJson);
 
@@ -125,7 +132,7 @@ export function useRpcQuery({
     const fetchData = async () => {
       const { data: result, error: rpcError } = await supabase.rpc(rpcName, rpcParams);
 
-      if (!isMountedRef.current) return;
+      if (!latestRequest.isLatest(requestToken)) return;
 
       if (rpcError) {
         setError(`Gagal memuat data. ${rpcError.message}`);
@@ -155,14 +162,7 @@ export function useRpcQuery({
 
     fetchData();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rpcName, paramsJson, pageSize, paginated, currentPage, enabled, refreshTick, ttlMs, staleTimeMs]);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
+  }, [rpcName, paramsJson, pageSize, paginated, currentPage, enabled, refreshTick, ttlMs, staleTimeMs, latestRequest]);
 
   const setPage = useCallback(
     (page) => {

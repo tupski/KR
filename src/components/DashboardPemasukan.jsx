@@ -13,6 +13,7 @@ import PinInput from '@/components/PinInput';
 import { resolveStorageUrl } from '@/lib/storageUrl';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { formatPaymentLines, formatRupiahNumber } from '@/lib/formatPaymentText';
+import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
 
 const ITEMS_PER_PAGE = 6;
 
@@ -45,6 +46,14 @@ const DashboardPemasukan = () => {
     const timer = setTimeout(() => setDebouncedKeyword(searchKeyword), 300);
     return () => clearTimeout(timer);
   }, [searchKeyword]);
+
+  // Debounce pemicu tanggal/jam; filter lain tetap instan dan dijaga
+  // sequence guard di loadTransaksi.
+  const debouncedStartDate = useDebouncedValue(startDate, 400);
+  const debouncedEndDate = useDebouncedValue(endDate, 400);
+  const debouncedStartTime = useDebouncedValue(startTime, 400);
+  const debouncedEndTime = useDebouncedValue(endTime, 400);
+  const latestTransaksiRequest = useLatestRequest();
 
   const formatRupiah = (angka) =>
     new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(angka || 0);
@@ -97,25 +106,26 @@ const DashboardPemasukan = () => {
   };
 
   const loadTransaksi = useCallback(async (page = 1) => {
+    const requestToken = latestTransaksiRequest.begin();
     try {
       let fromDate;
       let toDate;
 
       switch (filterType) {
         case 'harian':
-          fromDate = startOfDay(parseLocalDateInput(startDate));
+          fromDate = startOfDay(parseLocalDateInput(debouncedStartDate));
           toDate = addDays(fromDate, 1);
           break;
         case 'bulanan': {
-          const monthDate = parseLocalDateInput(startDate);
+          const monthDate = parseLocalDateInput(debouncedStartDate);
           fromDate = startOfMonth(monthDate);
           toDate = addMonths(fromDate, 1);
           break;
         }
         case 'rentang':
-          fromDate = new Date(`${startDate}T${startTime || '00:00'}:00`);
+          fromDate = new Date(`${debouncedStartDate}T${debouncedStartTime || '00:00'}:00`);
           // Pakai batas akhir eksklusif untuk menghindari edge-case detik/ms.
-          toDate = new Date(new Date(`${endDate}T${endTime || '23:59'}:59`).getTime() + 1000);
+          toDate = new Date(new Date(`${debouncedEndDate}T${debouncedEndTime || '23:59'}:59`).getTime() + 1000);
           break;
         default:
           fromDate = startOfDay(new Date());
@@ -166,6 +176,7 @@ const DashboardPemasukan = () => {
 
       const [statsResult, listResult] = await Promise.all([statsPromise, listQuery]);
 
+      if (!latestTransaksiRequest.isLatest(requestToken)) return;
       if (statsResult.error) throw statsResult.error;
       if (listResult.error) throw listResult.error;
 
@@ -188,12 +199,13 @@ const DashboardPemasukan = () => {
       setTransaksiList(listResult.data || []);
       setCurrentPage(page);
     } catch (error) {
+      if (!latestTransaksiRequest.isLatest(requestToken)) return;
       setTransaksiList([]);
       setTotalCount(0);
       setStats((prev) => ({ ...prev, tunai: 0, transfer: 0, total: 0, jumlahTransaksi: 0, transaksiHariIni: 0 }));
       toast({ title: 'Gagal memuat transaksi', description: error.message, variant: 'destructive' });
     }
-  }, [filterType, startDate, endDate, startTime, endTime, lokasi, shift, debouncedKeyword]);
+  }, [filterType, debouncedStartDate, debouncedEndDate, debouncedStartTime, debouncedEndTime, lokasi, shift, debouncedKeyword, latestTransaksiRequest]);
 
   const loadInitialData = useCallback(async () => {
     const { data: lokasiData } = await supabase.from('lokasi_apartemen').select('name').order('name');

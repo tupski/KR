@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useCallback, useMemo, useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { PieChart, BarChart, Target, Edit } from 'lucide-react';
 import { PieChart as RechartsPieChart, Pie, Cell, ResponsiveContainer, BarChart as RechartsBarChart, Bar, XAxis, YAxis, Tooltip, Legend } from 'recharts';
@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
 import { format, startOfMonth, addMonths } from 'date-fns';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
 
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#AF19FF', '#FF1943'];
 
@@ -17,13 +18,15 @@ const OmsetChart = () => {
   const [newTarget, setNewTarget] = useState('');
   const [isTargetDialogOpen, setIsTargetDialogOpen] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), 'yyyy-MM'));
+  const latestOmsetRequest = useLatestRequest();
 
   const getTargetFromLocal = () => {
     const localTarget = localStorage.getItem('omset_target');
     return localTarget ? Number(localTarget) : 0;
   };
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
+    const requestToken = latestOmsetRequest.begin();
     const monthStart = startOfMonth(new Date(`${selectedMonth}-01`));
     const monthEndExclusive = addMonths(monthStart, 1);
     // Egress: agregasi per lokasi di server via RPC (hasil ~1 baris per lokasi).
@@ -33,6 +36,7 @@ const OmsetChart = () => {
       p_from_ts: monthStart.toISOString(),
       p_to_ts: monthEndExclusive.toISOString(),
     });
+    if (!latestOmsetRequest.isLatest(requestToken)) return;
     if (!rpcError && Array.isArray(rpcRows)) {
       rpcRows.forEach((r) => { if (r.apartment_location) lokasiStats[r.apartment_location] = Number(r.total_omset || 0); });
     } else {
@@ -41,6 +45,7 @@ const OmsetChart = () => {
         .select('apartment_location, cash_amount, transfer_amount, checkin_at, created_at')
         .gte('checkin_at', monthStart.toISOString())
         .lt('checkin_at', monthEndExclusive.toISOString());
+      if (!latestOmsetRequest.isLatest(requestToken)) return;
       if (transactionsError) {
         console.error("Error fetching transactions:", transactionsError);
         return;
@@ -58,9 +63,10 @@ const OmsetChart = () => {
 
     const savedTarget = getTargetFromLocal();
     setTarget(savedTarget);
-    setNewTarget(savedTarget.toString());
-  };
-  
+    // Jangan timpa target yang sedang diketik di dialog.
+    if (!isTargetDialogOpen) setNewTarget(savedTarget.toString());
+  }, [selectedMonth, isTargetDialogOpen, latestOmsetRequest]);
+
   useEffect(() => {
     fetchData();
     let refreshTimer = null;
@@ -80,7 +86,7 @@ const OmsetChart = () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       supabase.removeChannel(channel);
     };
-  }, [selectedMonth]);
+  }, [fetchData]);
 
   const formatRupiah = (angka) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(angka);
   const formatAngka = (angka) => new Intl.NumberFormat('id-ID').format(angka);
