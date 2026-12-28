@@ -75,15 +75,22 @@ menampilkan status "belum terkonfigurasi".
 
 - **Backup Sekarang** mengekspor semua tabel `public` yang dipakai aplikasi
   (daftar eksplisit di `api/_lib/backup.js`, paginasi 1000 baris per tabel)
-  menjadi `manual/kr-backup-<timestamp>Z.json.gz` di R2.
+  plus daftar akun login Supabase Auth (id, email, metadata — tanpa
+  password/hash, memang tidak tersedia) menjadi
+  `manual/kr-backup-<timestamp>Z.json.gz` di R2.
 - **Auto-backup** berjalan harian via Vercel Cron pukul 19:00 UTC (02:00 WIB)
   ke prefix `auto/`; backup `auto/` lebih tua dari 30 hari dihapus otomatis,
   `manual/` dan `pre-restore/` tidak pernah dihapus otomatis.
 - **Restore** meminta ketik `RESTORE`, membuat backup pengaman kondisi saat
-  ini ke `pre-restore/` terlebih dahulu, lalu upsert per primary key tanpa
-  truncate/delete massal. Hasil per tabel ditampilkan setelah restore.
-- Batasan: backup berupa JSON tabel `public`, bukan `pg_dump` — skema, RLS,
-  RPC, akun login (`auth.users`), dan file storage/Blob tidak ikut.
+  ini ke `pre-restore/` terlebih dahulu, membuat ulang akun login yang belum
+  ada dengan id yang sama (password sementara acak yang tidak ditampilkan;
+  akun tersebut wajib reset password; akun yang sudah ada tidak diubah),
+  lalu upsert per primary key tanpa truncate/delete massal. Hasil akun login
+  dan per tabel ditampilkan setelah restore. Backup lama tanpa data akun
+  login tetap bisa direstore.
+- Batasan: backup berupa JSON tabel `public` + daftar akun login, bukan
+  `pg_dump` — skema, RLS, RPC, password akun login, dan file storage/Blob
+  tidak ikut.
 
 ## Scripts
 

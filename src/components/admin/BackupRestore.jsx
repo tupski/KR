@@ -79,7 +79,10 @@ const BackupRestore = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Backup gagal.');
-      toast({ title: 'Backup selesai ✅', description: `${data.key} (${formatSize(data.size)})` });
+      toast({
+        title: 'Backup selesai ✅',
+        description: `${data.key} (${formatSize(data.size)}) • ${data.authUserCount ?? 0} akun login ikut ter-backup`,
+      });
       logActivityAsync('Backup Database Manual', `Backup manual dibuat: ${data.key}`);
       await fetchBackups();
     } catch (error) {
@@ -154,7 +157,8 @@ const BackupRestore = () => {
             <DatabaseBackup className="h-5 w-5 text-slate-400" /> Backup &amp; Restore Database
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Backup tersimpan di Cloudflare R2. Auto-backup harian pukul 02:00 WIB, retensi 30 hari.
+            Backup tersimpan di Cloudflare R2, termasuk daftar akun login (tanpa password).
+            Auto-backup harian pukul 02:00 WIB, retensi 30 hari.
           </p>
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-1">
             <Clock className="h-3.5 w-3.5" />
@@ -246,7 +250,37 @@ const BackupRestore = () => {
               Dari {restoreResult.restoredFrom} • Pengaman: {restoreResult.safetyBackupKey}
             </CardDescription>
           </CardHeader>
-          <CardContent className="p-6">
+          <CardContent className="p-6 space-y-4">
+            {restoreResult.authUsers && (
+              <div className="text-xs text-slate-600 space-y-1">
+                <p className="font-semibold text-slate-800">Akun login</p>
+                {restoreResult.authUsers.skipped ? (
+                  <p className="text-slate-400">Dilewati ({restoreResult.authUsers.skipped}).</p>
+                ) : (
+                  <>
+                    <p>
+                      {restoreResult.authUsers.created?.length || 0} dibuat ulang •{' '}
+                      {restoreResult.authUsers.existing?.length || 0} sudah ada (tidak diubah) •{' '}
+                      {restoreResult.authUsers.failed?.length || 0} gagal
+                    </p>
+                    {(restoreResult.authUsers.created || []).map((u) => (
+                      <p key={u.id}>Dibuat ulang: {u.email || u.id}</p>
+                    ))}
+                    {(restoreResult.authUsers.failed || []).map((u) => (
+                      <p key={u.id} className="text-red-600">
+                        Gagal: {u.email || u.id} — {u.error}
+                      </p>
+                    ))}
+                    {(restoreResult.authUsers.created?.length || 0) > 0 && (
+                      <p className="text-amber-700">
+                        Akun yang dibuat ulang memakai password sementara acak dan
+                        wajib reset password sebelum bisa login.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-xs text-slate-600">
               {(restoreResult.results || []).map((r) => (
                 <p key={r.table}>
@@ -266,7 +300,9 @@ const BackupRestore = () => {
             <AlertDialogTitle>Restore database dari backup ini?</AlertDialogTitle>
             <AlertDialogDescription>
               {restoreTarget?.key} — baris dengan primary key yang sama akan ditimpa isi backup.
-              Data yang tidak ada di backup tidak dihapus. Kondisi saat ini dibackup dulu
+              Data yang tidak ada di backup tidak dihapus. Akun login yang belum ada dibuat
+              ulang dengan id yang sama dan password sementara acak (wajib reset password);
+              akun yang sudah ada tidak diubah. Kondisi saat ini dibackup dulu
               sebagai pengaman (prefix pre-restore) sebelum restore berjalan.
               Ketik <strong>RESTORE</strong> untuk melanjutkan.
             </AlertDialogDescription>

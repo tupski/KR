@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
-  BACKUP_TABLES, getR2Config, isValidBackupKey, makeBackupKey,
-  parseBackupKeyDate, selectExpiredAutoBackups, signSigV4,
+  BACKUP_TABLES, exportAuthUsers, getR2Config, isValidBackupKey, makeBackupKey,
+  parseBackupKeyDate, restoreAuthUsers, sanitizeAuthUser,
+  selectExpiredAutoBackups, signSigV4,
 } from './backup.js';
 
 describe('signSigV4', () => {
@@ -112,5 +113,124 @@ describe('daftar tabel backup', () => {
     expect(names).toContain('transactions');
     expect(names).toContain('pengeluaran');
     expect(names).toContain('system_settings');
+  });
+});
+
+describe('akun login (auth users)', () => {
+  const backupUser = (over = {}) => ({
+    id: '11111111-1111-1111-1111-111111111111',
+    email: 'lama@kakaramaroom.com',
+    phone: null,
+    user_metadata: { nama: 'Lama' },
+    app_metadata: { provider: 'email' },
+    email_confirmed_at: '2026-01-01T00:00:00Z',
+    phone_confirmed_at: null,
+    created_at: '2026-01-01T00:00:00Z',
+    ...over,
+  });
+
+  function mockSupabase({ existing = [], createError = null } = {}) {
+    const createUser = vi.fn(async () => ({ data: { user: {} }, error: createError }));
+    const updateUserById = vi.fn(async () => ({ data: {}, error: null }));
+    return {
+      createUser,
+      updateUserById,
+      client: {
+        auth: {
+          admin: {
+            listUsers: vi.fn(async () => ({ data: { users: existing }, error: null })),
+            createUser,
+            updateUserById,
+          },
+        },
+      },
+    };
+  }
+
+  it('sanitize hanya menyimpan field aman, tanpa password/hash', () => {
+    const clean = sanitizeAuthUser({
+      ...backupUser(), encrypted_password: 'hash-rahasia', password: 'x', role: 'authenticated',
+    });
+    expect(clean).not.toHaveProperty('encrypted_password');
+    expect(clean).not.toHaveProperty('password');
+    expect(clean.email).toBe('lama@kakaramaroom.com');
+    expect(sanitizeAuthUser(null)).toBeNull();
+    expect(sanitizeAuthUser({ email: 'tanpa-id@x.com' })).toBeNull();
+  });
+
+  it('ekspor auth users terpaginasi dan tersanitasi', async () => {
+    const page1 = Array.from({ length: 1000 }, (_, i) => backupUser({ id: `id-${i}` }));
+    const page2 = [backupUser({ id: 'id-terakhir', encrypted_password: 'hash' })];
+    const listUsers = vi.fn()
+      .mockResolvedValueOnce({ data: { users: page1 }, error: null })
+      .mockResolvedValueOnce({ data: { users: page2 }, error: null });
+    const { users, warning } = await exportAuthUsers({ auth: { admin: { listUsers } } });
+    expect(warning).toBeNull();
+    expect(users).toHaveLength(1001);
+    expect(users[1000]).not.toHaveProperty('encrypted_password');
+    expect(listUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it('ekspor gagal menjadi warning, bukan menggagalkan backup', async () => {
+    const client = {
+      auth: { admin: { listUsers: vi.fn(async () => ({ data: null, error: { message: 'boom' } })) } },
+    };
+    const { users, warning } = await exportAuthUsers(client);
+    expect(users).toEqual([]);
+    expect(warning).toEqual({ table: 'auth_users', error: 'boom' });
+  });
+
+  it('restore membuat akun yang belum ada dengan id sama + password sementara', async () => {
+    const { client, createUser } = mockSupabase({ existing: [] });
+    const result = await restoreAuthUsers(client, [backupUser()]);
+    expect(result.created).toEqual([{ id: backupUser().id, email: 'lama@kakaramaroom.com' }]);
+    expect(result.existing).toEqual([]);
+    expect(result.failed).toEqual([]);
+    const attrs = createUser.mock.calls[0][0];
+    expect(attrs.id).toBe(backupUser().id);
+    expect(attrs.email).toBe('lama@kakaramaroom.com');
+    expect(attrs.email_confirm).toBe(true);
+    expect(attrs.user_metadata).toEqual({ nama: 'Lama' });
+    expect(typeof attrs.password).toBe('string');
+    expect(attrs.password.length).toBeGreaterThanOrEqual(32);
+    // Password sementara tidak pernah ikut laporan.
+    expect(JSON.stringify(result)).not.toContain(attrs.password);
+  });
+
+  it('akun yang sudah ada dilewati tanpa diubah apa pun', async () => {
+    const { client, createUser, updateUserById } = mockSupabase({
+      existing: [{ id: backupUser().id, email: 'lama@kakaramaroom.com' }],
+    });
+    const result = await restoreAuthUsers(client, [backupUser()]);
+    expect(result.existing).toHaveLength(1);
+    expect(result.created).toEqual([]);
+    expect(createUser).not.toHaveBeenCalled();
+    expect(updateUserById).not.toHaveBeenCalled();
+  });
+
+  it('email dipakai akun ber-id lain dilaporkan gagal, tidak ditimpa', async () => {
+    const { client, createUser } = mockSupabase({
+      existing: [{ id: 'id-lain', email: 'LAMA@kakaramaroom.com' }],
+    });
+    const result = await restoreAuthUsers(client, [backupUser()]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0].error).toContain('email sudah dipakai');
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it('backup lama tanpa auth_users tetap bisa direstore (dilewati)', async () => {
+    const { client, createUser } = mockSupabase();
+    const result = await restoreAuthUsers(client, undefined);
+    expect(result.skipped).toContain('backup lama');
+    expect(result.total).toBe(0);
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it('kegagalan createUser dilaporkan per akun', async () => {
+    const { client } = mockSupabase({ createError: { message: 'invalid email' } });
+    const result = await restoreAuthUsers(client, [backupUser()]);
+    expect(result.failed).toEqual([
+      { id: backupUser().id, email: 'lama@kakaramaroom.com', error: 'invalid email' },
+    ]);
   });
 });

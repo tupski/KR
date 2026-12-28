@@ -2,9 +2,14 @@
 /* global process, Buffer */
 // ── Backup & Restore database ke Cloudflare R2 ──────────────────────────────
 // Aditif murni: tidak ada migrasi, tidak mengubah tabel/kolom/data existing.
-// Backup = ekspor JSON.gz semua tabel public yang dipakai aplikasi.
-// Restore = upsert per primary key (tanpa truncate/delete massal), selalu
-// didahului backup pengaman prefix pre-restore/.
+// Backup = ekspor JSON.gz semua tabel public yang dipakai aplikasi plus
+// daftar akun login Supabase Auth (tanpa password/hash — memang tidak
+// tersedia dari Admin API).
+// Restore = buat ulang akun login yang belum ada (id sama, password
+// sementara acak yang tidak ditampilkan/dilog; user wajib reset password),
+// lalu upsert tabel per primary key (tanpa truncate/delete massal), selalu
+// didahului backup pengaman prefix pre-restore/. Akun yang sudah ada tidak
+// pernah diubah passwordnya/ditimpa.
 //
 // R2 diakses via S3-compatible API dengan SigV4 signing sendiri (tanpa
 // dependency baru). Env server-only: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
@@ -260,13 +265,149 @@ export async function exportAllTables(supabase) {
   return { tables, warnings };
 }
 
+// ── Akun login Supabase Auth ────────────────────────────────────────────────
+const AUTH_PAGE_SIZE = 1000;
+
+// Hanya field aman yang ikut backup. Password/hash tidak pernah tersedia
+// dari Admin API dan tidak pernah ditulis ke file backup.
+export function sanitizeAuthUser(user) {
+  if (!user || typeof user !== 'object' || !user.id) return null;
+  const clean = {
+    id: user.id,
+    email: user.email || null,
+    phone: user.phone || null,
+    user_metadata: user.user_metadata || {},
+    app_metadata: user.app_metadata || {},
+    email_confirmed_at: user.email_confirmed_at || null,
+    phone_confirmed_at: user.phone_confirmed_at || null,
+    created_at: user.created_at || null,
+  };
+  if (user.banned_until) clean.banned_until = user.banned_until;
+  return clean;
+}
+
+async function listAllAuthUsers(supabase) {
+  const users = [];
+  for (let page = 1; ; page += 1) {
+    const { data, error } = await supabase.auth.admin.listUsers({
+      page, perPage: AUTH_PAGE_SIZE,
+    });
+    if (error) throw new Error(error.message);
+    const batch = data?.users || [];
+    users.push(...batch);
+    if (batch.length < AUTH_PAGE_SIZE) break;
+  }
+  return users;
+}
+
+// Gagal membaca auth users tidak menggagalkan backup tabel, tapi wajib
+// muncul sebagai warning supaya tidak dianggap ikut ter-backup.
+export async function exportAuthUsers(supabase) {
+  try {
+    const users = await listAllAuthUsers(supabase);
+    return { users: users.map(sanitizeAuthUser).filter(Boolean), warning: null };
+  } catch (e) {
+    return { users: [], warning: { table: 'auth_users', error: e.message } };
+  }
+}
+
+function temporaryPassword() {
+  // Acak kuat, tidak pernah ditampilkan/dilog/disimpan — akun hasil restore
+  // wajib reset password sebelum bisa dipakai login.
+  return `${crypto.randomBytes(32).toString('base64url')}Aa1!`;
+}
+
+// Buat ulang akun yang belum ada dengan id yang sama supaya FK user_roles
+// dll. nyambung. Akun yang sudah ada (id sama) dilewati tanpa diubah
+// apa pun. Email yang sudah dipakai akun ber-id lain dilaporkan gagal,
+// tidak ditimpa.
+export async function restoreAuthUsers(supabase, backupUsers) {
+  if (!Array.isArray(backupUsers)) {
+    return {
+      total: 0, created: [], existing: [], failed: [],
+      skipped: 'backup lama tanpa data akun login',
+    };
+  }
+  const wanted = backupUsers.map(sanitizeAuthUser).filter(Boolean);
+  const result = { total: wanted.length, created: [], existing: [], failed: [] };
+
+  let current;
+  try {
+    current = await listAllAuthUsers(supabase);
+  } catch (e) {
+    for (const u of wanted) {
+      result.failed.push({ id: u.id, email: u.email, error: `gagal membaca akun saat ini: ${e.message}` });
+    }
+    return result;
+  }
+  const existingIds = new Set(current.map((u) => u.id));
+  const emailOwner = new Map(
+    current.filter((u) => u.email).map((u) => [u.email.toLowerCase(), u.id]),
+  );
+
+  for (const u of wanted) {
+    if (existingIds.has(u.id)) {
+      result.existing.push({ id: u.id, email: u.email });
+      continue;
+    }
+    if (u.email && emailOwner.has(u.email.toLowerCase())) {
+      result.failed.push({
+        id: u.id, email: u.email,
+        error: 'email sudah dipakai akun lain dengan id berbeda',
+      });
+      continue;
+    }
+    if (!u.email && !u.phone) {
+      result.failed.push({ id: u.id, email: u.email, error: 'akun tanpa email/nomor telepon' });
+      continue;
+    }
+    const attrs = {
+      id: u.id,
+      password: temporaryPassword(),
+      user_metadata: u.user_metadata,
+      app_metadata: u.app_metadata,
+    };
+    if (u.email) {
+      attrs.email = u.email;
+      attrs.email_confirm = Boolean(u.email_confirmed_at);
+    }
+    if (u.phone) {
+      attrs.phone = u.phone;
+      attrs.phone_confirm = Boolean(u.phone_confirmed_at);
+    }
+    const { error } = await supabase.auth.admin.createUser(attrs);
+    if (error) {
+      // Balapan dengan pembuatan akun yang sama: anggap sudah ada.
+      if (/already|exists|duplicate/i.test(error.message || '')) {
+        result.existing.push({ id: u.id, email: u.email });
+      } else {
+        result.failed.push({ id: u.id, email: u.email, error: error.message });
+      }
+      continue;
+    }
+    existingIds.add(u.id);
+    if (u.email) emailOwner.set(u.email.toLowerCase(), u.id);
+    // Pulihkan status banned bila masih berlaku (best-effort).
+    if (u.banned_until && new Date(u.banned_until).getTime() > Date.now()) {
+      const hours = Math.ceil((new Date(u.banned_until).getTime() - Date.now()) / 3600000);
+      await supabase.auth.admin.updateUserById(u.id, { ban_duration: `${hours}h` })
+        .catch(() => null);
+    }
+    result.created.push({ id: u.id, email: u.email });
+  }
+  return result;
+}
+
 export async function createBackup(supabase, config, prefix) {
   const { tables, warnings } = await exportAllTables(supabase);
+  const auth = await exportAuthUsers(supabase);
+  if (auth.warning) warnings.push(auth.warning);
   const payload = {
     format: 'kr-backup-v1',
     createdAt: new Date().toISOString(),
     prefix,
     tables,
+    auth_users: auth.users,
   };
   const body = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
   const key = makeBackupKey(prefix);
@@ -276,6 +417,7 @@ export async function createBackup(supabase, config, prefix) {
     size: body.length,
     createdAt: payload.createdAt,
     rowCounts: Object.fromEntries(Object.entries(tables).map(([t, r]) => [t, r.length])),
+    authUserCount: auth.users.length,
     warnings,
   };
 }
@@ -300,7 +442,11 @@ export async function restoreBackup(supabase, config, key) {
     throw new Error('File backup bukan format kr-backup-v1.');
   }
 
-  // 3) Upsert per tabel sesuai urutan FK.
+  // 3) Akun login dulu, supaya FK user_roles/user_profiles dll. nyambung.
+  //    Backup lama tanpa field auth_users tetap bisa direstore.
+  const authUsers = await restoreAuthUsers(supabase, payload.auth_users);
+
+  // 4) Upsert per tabel sesuai urutan FK.
   const results = [];
   for (const { name, pk } of BACKUP_TABLES) {
     const rows = payload.tables[name];
@@ -333,7 +479,7 @@ export async function restoreBackup(supabase, config, key) {
   }
   const unknownTables = Object.keys(payload.tables)
     .filter((t) => !BACKUP_TABLES.some((b) => b.name === t));
-  return { restoredFrom: key, safetyBackupKey: safety.key, results, unknownTables };
+  return { restoredFrom: key, safetyBackupKey: safety.key, authUsers, results, unknownTables };
 }
 
 export async function pruneExpiredAutoBackups(config, now = new Date()) {
