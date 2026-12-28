@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../../lib/customSupabaseClient';
 import { logActivityAsync } from '@/lib/activityLog';
 import {
-  DatabaseBackup, RefreshCw, Download, History,
+  DatabaseBackup, RefreshCw, Download, History, Trash2,
   AlertTriangle, CheckCircle, Clock, HardDriveDownload,
 } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -47,7 +47,11 @@ const BackupRestore = () => {
   const [lastAutoBackup, setLastAutoBackup] = useState(null);
   const [busy, setBusy] = useState('');
   const [restoreTarget, setRestoreTarget] = useState(null);
+  const [restoreStep, setRestoreStep] = useState(1);
+  const [understandImpact, setUnderstandImpact] = useState(false);
   const [confirmText, setConfirmText] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [restoreResult, setRestoreResult] = useState(null);
   const [backupWarnings, setBackupWarnings] = useState([]);
 
@@ -128,8 +132,45 @@ const BackupRestore = () => {
     }
   };
 
+  const openRestore = (backup) => {
+    setRestoreTarget(backup);
+    setRestoreStep(1);
+    setUnderstandImpact(false);
+    setConfirmText('');
+  };
+
+  const closeRestore = () => {
+    setRestoreTarget(null);
+    setRestoreStep(1);
+    setUnderstandImpact(false);
+    setConfirmText('');
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget || deleteConfirmText !== 'HAPUS') return;
+    try {
+      setBusy(`delete:${deleteTarget.key}`);
+      const res = await fetch('/api/backup', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+        body: JSON.stringify({ key: deleteTarget.key, confirm: 'HAPUS' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Hapus backup gagal.');
+      toast({ title: 'Backup dihapus', description: `${deleteTarget.key} sudah dihapus permanen dari R2.` });
+      logActivityAsync('Hapus Backup Database', `Backup dihapus: ${deleteTarget.key}`);
+      setDeleteTarget(null);
+      setDeleteConfirmText('');
+      await fetchBackups();
+    } catch (error) {
+      toast({ title: 'Hapus backup gagal', description: error.message, variant: 'destructive' });
+    } finally {
+      setBusy('');
+    }
+  };
+
   const handleRestore = async () => {
-    if (!restoreTarget || confirmText !== 'RESTORE') return;
+    if (!restoreTarget || confirmText !== 'RESTORE' || !understandImpact) return;
     try {
       setBusy('restore');
       const res = await fetch('/api/backup', {
@@ -142,8 +183,7 @@ const BackupRestore = () => {
       setRestoreResult(data);
       toast({ title: 'Restore selesai ✅', description: `Dari ${data.restoredFrom}` });
       logActivityAsync('Restore Database', `Restore dari ${data.restoredFrom}, pengaman ${data.safetyBackupKey}`);
-      setRestoreTarget(null);
-      setConfirmText('');
+      closeRestore();
       await fetchBackups();
     } catch (error) {
       toast({ title: 'Restore gagal', description: error.message, variant: 'destructive' });
@@ -254,10 +294,22 @@ const BackupRestore = () => {
                     variant="outline"
                     size="sm"
                     disabled={busy !== ''}
-                    onClick={() => { setRestoreTarget(backup); setConfirmText(''); }}
+                    onClick={() => openRestore(backup)}
                     className="rounded-xl text-amber-700 border-amber-200 hover:bg-amber-50"
                   >
                     Restore
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy !== ''}
+                    onClick={() => { setDeleteTarget(backup); setDeleteConfirmText(''); }}
+                    className="rounded-xl text-red-700 border-red-200 hover:bg-red-50"
+                    title="Hapus backup ini"
+                  >
+                    {busy === `delete:${backup.key}`
+                      ? <RefreshCw className="h-4 w-4 animate-spin" />
+                      : <Trash2 className="h-4 w-4" />}
                   </Button>
                 </div>
               ))}
@@ -320,33 +372,132 @@ const BackupRestore = () => {
         </Card>
       )}
 
-      <AlertDialog open={!!restoreTarget} onOpenChange={(open) => { if (!open) setRestoreTarget(null); }}>
-        <AlertDialogContent>
+      <AlertDialog open={!!restoreTarget} onOpenChange={(open) => { if (!open && busy !== 'restore') closeRestore(); }}>
+        <AlertDialogContent className="max-w-lg">
           <AlertDialogHeader>
-            <AlertDialogTitle>Restore database dari backup ini?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {restoreTarget?.key} — baris dengan primary key yang sama akan ditimpa isi backup.
-              Data yang tidak ada di backup tidak dihapus. Akun login yang belum ada dibuat
-              ulang dengan id yang sama dan password sementara acak (wajib reset password);
-              akun yang sudah ada tidak diubah. Kondisi saat ini dibackup dulu
-              sebagai pengaman (prefix pre-restore) sebelum restore berjalan.
-              Ketik <strong>RESTORE</strong> untuk melanjutkan.
+            <AlertDialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-600" />
+              {restoreStep === 1 ? 'Restore database — pahami dulu dampaknya' : 'Konfirmasi terakhir restore'}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-left">
+                <p>
+                  File backup: <strong className="break-all">{restoreTarget?.key}</strong>
+                  {restoreTarget && <> • {formatDate(restoreTarget.createdAt)} • {formatSize(restoreTarget.size)}</>}
+                </p>
+                {restoreStep === 1 ? (
+                  <>
+                    <p><strong>Yang akan berubah:</strong></p>
+                    <ul className="list-disc ml-5 space-y-1.5">
+                      <li>Data saat ini <strong>ditulis ulang per baris</strong> mengikuti isi backup tanggal tersebut. Transaksi, pengeluaran, dan perubahan lain yang terjadi <strong>setelah</strong> tanggal backup bisa tertimpa versi lamanya.</li>
+                      <li>Baris yang tidak ada di backup <strong>tidak dihapus</strong> — restore ini bukan mengosongkan database.</li>
+                      <li>Akun login yang belum ada dibuat ulang dan <strong>wajib reset password</strong>; akun yang sudah ada tidak diubah passwordnya.</li>
+                      <li>Sebelum restore berjalan, kondisi saat ini otomatis dibackup sebagai <strong>pengaman</strong> (label &quot;Pengaman sebelum restore&quot;), jadi masih ada jalan kembali.</li>
+                      <li>Prosesnya <strong>tidak bisa dibatalkan di tengah jalan</strong>. Lakukan di luar jam operasional, karena data yang berubah selama restore bisa tertimpa.</li>
+                    </ul>
+                  </>
+                ) : (
+                  <p>
+                    Ini langkah terakhir. Setelah tombol di bawah ditekan, restore langsung
+                    berjalan dan data ditimpa sesuai penjelasan sebelumnya.
+                  </p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          {restoreStep === 2 && (
+            <div className="space-y-3">
+              <label className="flex items-start gap-2.5 text-sm text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={understandImpact}
+                  onChange={(e) => setUnderstandImpact(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-amber-600"
+                />
+                <span>
+                  Saya paham data saat ini akan ditimpa isi backup ini, prosesnya tidak
+                  bisa dibatalkan di tengah jalan, dan backup pengaman kondisi saat ini
+                  akan dibuat otomatis sebelum restore.
+                </span>
+              </label>
+              <Input
+                value={confirmText}
+                onChange={(e) => setConfirmText(e.target.value)}
+                placeholder="Ketik RESTORE untuk mengaktifkan tombol"
+                className="rounded-xl border-slate-200"
+              />
+            </div>
+          )}
+
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy === 'restore'}>Batal</AlertDialogCancel>
+            {restoreStep === 1 ? (
+              <AlertDialogAction
+                onClick={(e) => { e.preventDefault(); setRestoreStep(2); }}
+                className="bg-amber-600 hover:bg-amber-700"
+              >
+                Saya Paham, Lanjut
+              </AlertDialogAction>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  disabled={busy === 'restore'}
+                  onClick={() => setRestoreStep(1)}
+                  className="rounded-xl"
+                >
+                  Kembali
+                </Button>
+                <AlertDialogAction
+                  disabled={confirmText !== 'RESTORE' || !understandImpact || busy === 'restore'}
+                  onClick={(e) => { e.preventDefault(); handleRestore(); }}
+                  className="bg-amber-600 hover:bg-amber-700"
+                >
+                  {busy === 'restore' ? 'Merestore...' : 'Restore Sekarang'}
+                </AlertDialogAction>
+              </>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) { setDeleteTarget(null); setDeleteConfirmText(''); } }}>
+        <AlertDialogContent className="max-w-lg border-red-200">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-red-700">
+              <AlertTriangle className="h-5 w-5" /> Hapus backup ini permanen?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-left">
+                <p>
+                  File: <strong className="break-all">{deleteTarget?.key}</strong>
+                  {deleteTarget && <> • {formatDate(deleteTarget.createdAt)} • {formatSize(deleteTarget.size)}</>}
+                </p>
+                <div className="p-3 bg-red-50 rounded-xl border border-red-200 text-red-800">
+                  File ini akan <strong>hilang permanen dari Cloudflare R2 dan tidak bisa
+                  dikembalikan</strong>. Kalau suatu saat data perlu dipulihkan ke tanggal
+                  backup ini, file-nya sudah tidak ada. Backup lain dan data yang sedang
+                  berjalan <strong>tidak terpengaruh</strong>.
+                </div>
+                <p>Ketik <strong>HAPUS</strong> untuk mengaktifkan tombol hapus.</p>
+              </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Input
-            value={confirmText}
-            onChange={(e) => setConfirmText(e.target.value)}
-            placeholder="Ketik RESTORE"
-            className="rounded-xl border-slate-200"
+            value={deleteConfirmText}
+            onChange={(e) => setDeleteConfirmText(e.target.value)}
+            placeholder="Ketik HAPUS"
+            className="rounded-xl border-red-200"
           />
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy === 'restore'}>Batal</AlertDialogCancel>
+            <AlertDialogCancel disabled={busy.startsWith('delete:')}>Batal</AlertDialogCancel>
             <AlertDialogAction
-              disabled={confirmText !== 'RESTORE' || busy === 'restore'}
-              onClick={(e) => { e.preventDefault(); handleRestore(); }}
-              className="bg-amber-600 hover:bg-amber-700"
+              disabled={deleteConfirmText !== 'HAPUS' || busy.startsWith('delete:')}
+              onClick={(e) => { e.preventDefault(); handleDelete(); }}
+              className="bg-red-600 hover:bg-red-700"
             >
-              {busy === 'restore' ? 'Merestore...' : 'Restore Sekarang'}
+              {busy.startsWith('delete:') ? 'Menghapus...' : 'Hapus Permanen'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -81,7 +81,14 @@ menampilkan status "belum terkonfigurasi".
 - **Auto-backup** berjalan harian via Vercel Cron pukul 19:00 UTC (02:00 WIB)
   ke prefix `auto/`; backup `auto/` lebih tua dari 30 hari dihapus otomatis,
   `manual/` dan `pre-restore/` tidak pernah dihapus otomatis.
-- **Restore** meminta ketik `RESTORE`, membuat backup pengaman kondisi saat
+- **Hapus backup** per file dari daftar, dengan dialog peringatan merah
+  (nama file, tanggal, ukuran, dampak permanen) dan konfirmasi ketik `HAPUS`
+  yang juga divalidasi di server. Hanya file backup di bucket sendiri.
+- **Restore** berlapis: dialog penjelasan dampak dulu (data ditimpa per
+  baris, baris di luar backup tidak dihapus, akun login dibuat ulang wajib
+  reset password, backup pengaman otomatis, tidak bisa dibatalkan di tengah
+  jalan), lalu konfirmasi centang paham dampak + ketik `RESTORE`. Server
+  membuat backup pengaman kondisi saat
   ini ke `pre-restore/` terlebih dahulu, membuat ulang akun login yang belum
   ada dengan id yang sama (password sementara acak yang tidak ditampilkan;
   akun tersebut wajib reset password; akun yang sudah ada tidak diubah),
