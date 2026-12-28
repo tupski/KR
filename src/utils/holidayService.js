@@ -130,13 +130,21 @@ export async function getHolidaysForYear(year) {
       memoryCache.set(numericYear, { holidays, updatedAt: nowIso });
       writeLocalFallback(numericYear, holidays, nowIso);
 
-      // Simpan ke database Supabase (best-effort)
-      await supabase
-        .from('national_holidays')
-        .upsert(
-          { year: numericYear, holidays, updated_at: nowIso },
-          { onConflict: 'year' }
-        );
+      // Simpan ke database Supabase (best-effort): tulis
+      // national_holidays hanya admin/super_admin (RLS), jadi
+      // sinkron dari sesi karyawan akan ditolak — itu tidak
+      // masalah, data libur tetap dipakai dari API + localStorage
+      // dan admin yang membuka kalender akan menyinkronkannya.
+      try {
+        await supabase
+          .from('national_holidays')
+          .upsert(
+            { year: numericYear, holidays, updated_at: nowIso },
+            { onConflict: 'year' }
+          );
+      } catch {
+        // Abaikan: sinkron database bukan syarat kalender tampil.
+      }
 
       return holidays;
     } catch {
