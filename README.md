@@ -46,7 +46,7 @@ Gunakan project Supabase dan Blob khusus development/staging untuk pengujian. Ja
 | --- | --- |
 | `VITE_SUPABASE_URL` | URL project Supabase untuk frontend |
 | `VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY` | Publishable/anon key untuk frontend |
-| `SUPABASE_SERVICE_ROLE_KEY` | Service-role key; hanya untuk fungsi server yang memerlukannya |
+| `SUPABASE_SERVICE_ROLE_KEY` | Legacy **service_role JWT** (Supabase Dashboard → Settings → API → service_role); hanya server. Bukan anon/publishable dan bukan `sb_secret_` — Auth Admin API (backup akun login) menolak key selain service_role JWT, walau ekspor tabel bisa jalan |
 | `BLOB_READ_WRITE_TOKEN` | Token Vercel Blob; server-only |
 | `VERCEL_BLOB_STORE_ID` / `VERCEL_BLOB_BASE_URL` | Konfigurasi store untuk proxy Blob |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` | Cloudflare R2 untuk backup database; server-only |

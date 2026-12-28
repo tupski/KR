@@ -7,7 +7,9 @@
 // pre-restore/ tidak pernah disentuh).
 import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { createBackup, getR2Config, pruneExpiredAutoBackups } from './_lib/backup.js';
+import {
+  createBackup, describeSupabaseKey, getR2Config, pruneExpiredAutoBackups,
+} from './_lib/backup.js';
 
 // 60 detik = batas maksimum function Vercel Hobby; ekspor diparalelkan
 // di api/_lib/backup.js supaya selesai jauh di bawah batas ini.
@@ -48,7 +50,9 @@ export default async function handler(req, res) {
     const supabase = createClient(url, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const backup = await createBackup(supabase, r2, 'auto');
+    const backup = await createBackup(supabase, r2, 'auto', {
+      keyKind: describeSupabaseKey(serviceKey),
+    });
     const retention = await pruneExpiredAutoBackups(r2);
     return res.status(200).json({ ok: true, backup, retention });
   } catch (error) {

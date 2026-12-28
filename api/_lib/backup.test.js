@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  BACKUP_TABLES, exportAllTables, exportAuthUsers, getR2Config, isValidBackupKey,
+  authExportHint, BACKUP_TABLES, describeSupabaseKey, exportAllTables,
+  exportAuthUsers, getR2Config, isValidBackupKey,
   listBackups, makeBackupKey, mapWithConcurrency,
   parseBackupKeyDate, restoreAuthUsers, sanitizeAuthUser,
   selectExpiredAutoBackups, signSigV4,
@@ -179,6 +180,48 @@ describe('akun login (auth users)', () => {
     const { users, warning } = await exportAuthUsers(client);
     expect(users).toEqual([]);
     expect(warning).toEqual({ table: 'auth_users', error: 'boom' });
+  });
+
+  it('ekspor 0 akun menjadi warning jelas, bukan diam-diam kosong', async () => {
+    const client = {
+      auth: { admin: { listUsers: vi.fn(async () => ({ data: { users: [] }, error: null })) } },
+    };
+    const { users, warning } = await exportAuthUsers(client, { keyKind: 'sb_secret' });
+    expect(users).toEqual([]);
+    expect(warning.table).toBe('auth_users');
+    expect(warning.error).toContain('0 akun login');
+    expect(warning.error).toContain('sb_secret');
+    expect(warning.error).toContain('service_role');
+  });
+
+  it('ekspor ditolak Auth Admin API memberi hint periksa key', async () => {
+    const client = {
+      auth: {
+        admin: {
+          listUsers: vi.fn(async () => ({
+            data: null, error: { message: 'User not allowed' },
+          })),
+        },
+      },
+    };
+    const { warning } = await exportAuthUsers(client, { keyKind: 'service_role_jwt' });
+    expect(warning.error).toContain('User not allowed');
+    expect(warning.error).toContain('SUPABASE_SERVICE_ROLE_KEY');
+  });
+
+  it('describeSupabaseKey mengenali jenis key tanpa menampilkan nilai', () => {
+    const jwt = (role) => [
+      Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url'),
+      Buffer.from(JSON.stringify({ role })).toString('base64url'),
+      'tanda-tangan',
+    ].join('.');
+    expect(describeSupabaseKey(jwt('service_role'))).toBe('service_role_jwt');
+    expect(describeSupabaseKey(jwt('anon'))).toBe('anon_jwt');
+    expect(describeSupabaseKey('sb_secret_abc')).toBe('sb_secret');
+    expect(describeSupabaseKey('sb_publishable_abc')).toBe('sb_publishable');
+    expect(describeSupabaseKey('')).toBe('missing');
+    expect(describeSupabaseKey('acak')).toBe('tidak_dikenal');
+    expect(authExportHint('boom', 'service_role_jwt')).toBeNull();
   });
 
   it('restore membuat akun yang belum ada dengan id sama + password sementara', async () => {

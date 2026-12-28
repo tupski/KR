@@ -9,7 +9,7 @@
 // Service role hanya dipakai di server. Secret tidak pernah di-response.
 import { createClient } from '@supabase/supabase-js';
 import {
-  createBackup, downloadBackup, getR2Config, isValidBackupKey,
+  createBackup, describeSupabaseKey, downloadBackup, getR2Config, isValidBackupKey,
   listBackups, restoreBackup,
 } from './_lib/backup.js';
 
@@ -65,14 +65,14 @@ async function requireSuperAdmin(req, res) {
     res.status(403).json({ error: 'Hanya Super Admin yang dapat mengakses backup & restore.' });
     return null;
   }
-  return { supabase, user };
+  return { supabase, user, keyKind: describeSupabaseKey(serviceKey) };
 }
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'private, no-store');
   const auth = await requireSuperAdmin(req, res);
   if (!auth) return undefined;
-  const { supabase } = auth;
+  const { supabase, keyKind } = auth;
   const r2 = getR2Config();
 
   try {
@@ -104,7 +104,7 @@ export default async function handler(req, res) {
       }
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
       if (body.action === 'backup') {
-        const result = await createBackup(supabase, r2, 'manual');
+        const result = await createBackup(supabase, r2, 'manual', { keyKind });
         return res.status(200).json({ ok: true, ...result });
       }
       if (body.action === 'restore') {
@@ -114,7 +114,7 @@ export default async function handler(req, res) {
         if (!isValidBackupKey(body.key)) {
           return res.status(400).json({ error: 'Nama file backup tidak valid.' });
         }
-        const result = await restoreBackup(supabase, r2, body.key);
+        const result = await restoreBackup(supabase, r2, body.key, { keyKind });
         return res.status(200).json({ ok: true, ...result });
       }
       return res.status(400).json({ error: 'Action tidak dikenal.' });
