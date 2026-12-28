@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  BACKUP_TABLES, exportAuthUsers, getR2Config, isValidBackupKey, makeBackupKey,
+  BACKUP_TABLES, exportAllTables, exportAuthUsers, getR2Config, isValidBackupKey,
+  listBackups, makeBackupKey, mapWithConcurrency,
   parseBackupKeyDate, restoreAuthUsers, sanitizeAuthUser,
   selectExpiredAutoBackups, signSigV4,
 } from './backup.js';
@@ -232,5 +233,104 @@ describe('akun login (auth users)', () => {
     expect(result.failed).toEqual([
       { id: backupUser().id, email: 'lama@kakaramaroom.com', error: 'invalid email' },
     ]);
+  });
+});
+
+describe('ekspor paralel (perbaikan timeout 504)', () => {
+  it('mapWithConcurrency membatasi concurrency dan menjaga urutan hasil', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const items = Array.from({ length: 20 }, (_, i) => i);
+    const results = await mapWithConcurrency(items, 4, async (i) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      // Item awal selesai paling akhir: urutan hasil harus tetap urutan input.
+      await new Promise((r) => { setTimeout(r, (20 - i) * 2); });
+      active -= 1;
+      return i * 10;
+    });
+    expect(maxActive).toBeLessThanOrEqual(4);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(results).toEqual(items.map((i) => i * 10));
+  });
+
+  it('exportAllTables: count dulu, halaman paralel, baris urut pk', async () => {
+    const data = {
+      besar: Array.from({ length: 2500 }, (_, i) => ({ id: i + 1 })),
+      kecil: [{ id: 1 }, { id: 2 }],
+    };
+    let active = 0;
+    let maxActive = 0;
+    const supabase = {
+      from: (name) => ({
+        select: (_cols, opts) => {
+          if (opts?.head) {
+            return Promise.resolve({ count: data[name].length, error: null });
+          }
+          return {
+            order: () => ({
+              range: async (from, to) => {
+                active += 1;
+                maxActive = Math.max(maxActive, active);
+                // Halaman pertama paling lambat: membuktikan penyusunan ulang.
+                await new Promise((r) => { setTimeout(r, from === 0 ? 30 : 1); });
+                active -= 1;
+                return { data: data[name].slice(from, to + 1), error: null };
+              },
+            }),
+          };
+        },
+      }),
+    };
+    const { tables, warnings } = await exportAllTables(supabase, {
+      concurrency: 3,
+      tables: [{ name: 'besar', pk: 'id' }, { name: 'kecil', pk: 'id' }],
+    });
+    expect(warnings).toEqual([]);
+    expect(tables.besar).toHaveLength(2500);
+    expect(tables.besar.map((r) => r.id)).toEqual(data.besar.map((r) => r.id));
+    expect(tables.kecil).toHaveLength(2);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(3);
+  });
+
+  it('tabel yang count-nya error menjadi warning, tabel lain tetap jalan', async () => {
+    const supabase = {
+      from: (name) => ({
+        select: (_cols, opts) => {
+          if (opts?.head) {
+            return name === 'rusak'
+              ? Promise.resolve({ count: null, error: { message: 'boom' } })
+              : Promise.resolve({ count: 1, error: null });
+          }
+          return { order: () => ({ range: async () => ({ data: [{ id: 1 }], error: null }) }) };
+        },
+      }),
+    };
+    const { tables, warnings } = await exportAllTables(supabase, {
+      tables: [{ name: 'rusak', pk: 'id' }, { name: 'sehat', pk: 'id' }],
+    });
+    expect(tables.rusak).toEqual([]);
+    expect(tables.sehat).toEqual([{ id: 1 }]);
+    expect(warnings).toEqual([{ table: 'rusak', error: 'boom' }]);
+  });
+
+  it('request R2 yang macet gagal cepat dengan pesan timeout jelas', async () => {
+    const config = {
+      accountId: 'acc', accessKeyId: 'ak', secretAccessKey: 'sk',
+      bucket: 'b', timeoutMs: 30,
+    };
+    vi.stubGlobal('fetch', (_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => {
+        const e = new Error('aborted');
+        e.name = 'TimeoutError';
+        reject(e);
+      });
+    }));
+    try {
+      await expect(listBackups(config)).rejects.toThrow(/R2 GET timeout/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

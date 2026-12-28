@@ -53,6 +53,40 @@ export const BACKUP_PREFIXES = ['auto', 'manual', 'pre-restore'];
 export const AUTO_RETENTION_DAYS = 30;
 const PAGE_SIZE = 1000;
 const UPSERT_CHUNK = 500;
+// Ekspor sekuensial 26 tabel terbukti melewati batas 60 detik Vercel Hobby
+// (504 di production 28 Des 2026). Halaman-halaman diambil paralel dengan
+// concurrency terbatas supaya total request ratusan selesai jauh di bawah
+// batas, tanpa membanjiri PostgREST.
+export const EXPORT_CONCURRENCY = 12;
+const RESTORE_CHUNK_CONCURRENCY = 4;
+// Request R2 yang macet harus gagal cepat dengan pesan jelas, bukan
+// menggantung sampai function timeout 504 tanpa keterangan.
+export const R2_TIMEOUT_MS = 20000;
+
+// Log tahap server (tanpa secret/data pribadi) untuk diagnosis timeout.
+function logStage(message) {
+  console.log(`[backup] ${message}`);
+}
+
+// Jalankan worker atas items dengan maksimal `limit` bersamaan.
+// Hasil dikembalikan sesuai urutan items, bukan urutan selesai.
+export async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function run() {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await worker(items[index], index);
+    }
+  }
+  const runners = Array.from(
+    { length: Math.min(Math.max(1, limit), items.length) },
+    () => run(),
+  );
+  await Promise.all(runners);
+  return results;
+}
 
 // Nama file hanya bentuk yang dihasilkan server sendiri — validasi ketat
 // ini sekaligus mencegah path traversal dan akses objek di luar backup.
@@ -181,8 +215,24 @@ async function r2Request(config, method, key, { body = null, query = '', content
     region: 'auto', service: 's3',
     accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey,
   });
-  const res = await fetch(url, { method, headers: { ...headers, ...signed }, body: body ?? undefined });
-  return res;
+  const timeoutMs = config.timeoutMs ?? R2_TIMEOUT_MS;
+  try {
+    return await fetch(url, {
+      method,
+      headers: { ...headers, ...signed },
+      body: body ?? undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+      throw new Error(
+        `R2 ${method} timeout setelah ${Math.round(timeoutMs / 1000)} detik ` +
+        '(koneksi ke Cloudflare R2 macet/lambat). Coba lagi; bila berulang, ' +
+        'periksa status R2 dan env R2_ACCOUNT_ID/R2_BUCKET.',
+      );
+    }
+    throw e;
+  }
 }
 
 async function r2RequestOrThrow(config, method, key, options) {
@@ -239,29 +289,67 @@ export async function deleteBackup(config, key) {
 
 // ── Ekspor / impor tabel ────────────────────────────────────────────────────
 // Paginasi 1000 baris per request supaya tidak terpotong batas PostgREST.
-export async function exportAllTables(supabase) {
-  const tables = {};
+// Jumlah baris per tabel dihitung dulu (head count exact), lalu semua
+// halaman semua tabel diambil paralel dengan concurrency terbatas.
+// Urutan baris per tabel deterministik: order by pk + halaman disusun
+// kembali sesuai offset, bukan urutan request selesai.
+export async function exportAllTables(
+  supabase,
+  { concurrency = EXPORT_CONCURRENCY, tables: tableDefs = BACKUP_TABLES } = {},
+) {
+  const startedAt = Date.now();
   const warnings = [];
-  for (const { name, pk } of BACKUP_TABLES) {
-    const orderColumn = pk.split(',')[0];
-    const rows = [];
-    let offset = 0;
-    for (;;) {
-      const { data, error } = await supabase
-        .from(name)
-        .select('*')
-        .order(orderColumn, { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1);
-      if (error) {
-        warnings.push({ table: name, error: error.message });
-        break;
-      }
-      rows.push(...(data || []));
-      if (!data || data.length < PAGE_SIZE) break;
-      offset += PAGE_SIZE;
+
+  // 1) Count per tabel, paralel.
+  const counts = await mapWithConcurrency(tableDefs, concurrency, async ({ name }) => {
+    const { count, error } = await supabase
+      .from(name)
+      .select('*', { count: 'exact', head: true });
+    if (error) {
+      warnings.push({ table: name, error: error.message });
+      return 0;
     }
-    tables[name] = rows;
-  }
+    return count ?? 0;
+  });
+
+  // 2) Semua halaman semua tabel dalam satu antrean paralel.
+  const pageJobs = [];
+  tableDefs.forEach(({ name, pk }, tableIndex) => {
+    const pages = Math.ceil(counts[tableIndex] / PAGE_SIZE);
+    for (let page = 0; page < pages; page += 1) {
+      pageJobs.push({ name, orderColumn: pk.split(',')[0], tableIndex, page });
+    }
+  });
+  logStage(
+    `ekspor mulai: ${tableDefs.length} tabel, ` +
+    `${counts.reduce((a, b) => a + b, 0)} baris, ${pageJobs.length} halaman, ` +
+    `concurrency ${concurrency}`,
+  );
+  const pageResults = await mapWithConcurrency(pageJobs, concurrency, async (job) => {
+    const offset = job.page * PAGE_SIZE;
+    const { data, error } = await supabase
+      .from(job.name)
+      .select('*')
+      .order(job.orderColumn, { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) {
+      warnings.push({ table: job.name, error: error.message });
+      return [];
+    }
+    return data || [];
+  });
+
+  // 3) Susun kembali per tabel sesuai urutan halaman.
+  const tables = {};
+  tableDefs.forEach(({ name }, tableIndex) => {
+    tables[name] = pageJobs
+      .map((job, jobIndex) => ({ job, rows: pageResults[jobIndex] }))
+      .filter(({ job }) => job.tableIndex === tableIndex)
+      .sort((a, b) => a.job.page - b.job.page)
+      .flatMap(({ rows }) => rows);
+  });
+  const totalRows = Object.values(tables).reduce((a, r) => a + r.length, 0);
+  logStage(`ekspor selesai: ${totalRows} baris dalam ${Date.now() - startedAt} ms`);
   return { tables, warnings };
 }
 
@@ -399,8 +487,13 @@ export async function restoreAuthUsers(supabase, backupUsers) {
 }
 
 export async function createBackup(supabase, config, prefix) {
-  const { tables, warnings } = await exportAllTables(supabase);
-  const auth = await exportAuthUsers(supabase);
+  const startedAt = Date.now();
+  logStage(`backup ${prefix} mulai`);
+  // Tabel dan akun login diekspor bersamaan.
+  const [{ tables, warnings }, auth] = await Promise.all([
+    exportAllTables(supabase),
+    exportAuthUsers(supabase),
+  ]);
   if (auth.warning) warnings.push(auth.warning);
   const payload = {
     format: 'kr-backup-v1',
@@ -411,7 +504,9 @@ export async function createBackup(supabase, config, prefix) {
   };
   const body = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
   const key = makeBackupKey(prefix);
+  logStage(`upload mulai: ${key} (${body.length} byte gzip, ${auth.users.length} akun login)`);
   await r2RequestOrThrow(config, 'PUT', key, { body, contentType: 'application/gzip' });
+  logStage(`backup ${prefix} selesai: ${key} dalam ${Date.now() - startedAt} ms`);
   return {
     key,
     size: body.length,
@@ -457,14 +552,21 @@ export async function restoreBackup(supabase, config, key) {
     let processed = 0;
     let failed = 0;
     const errors = [];
+    const chunks = [];
     for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
-      const chunk = rows.slice(i, i + UPSERT_CHUNK);
+      chunks.push(rows.slice(i, i + UPSERT_CHUNK));
+    }
+    // Chunk dalam satu tabel paralel terbatas. Urutan antar-tabel tetap
+    // sekuensial mengikuti FK. Chunk yang gagal (mis. FK self-reference
+    // antar-chunk atau auth user sudah terhapus) diselamatkan per baris
+    // SETELAH semua chunk selesai, supaya baris induk sudah masuk.
+    const failedChunks = [];
+    await mapWithConcurrency(chunks, RESTORE_CHUNK_CONCURRENCY, async (chunk) => {
       const { error } = await supabase.from(name).upsert(chunk, { onConflict: pk });
-      if (!error) {
-        processed += chunk.length;
-        continue;
-      }
-      // Chunk gagal (mis. FK auth user sudah terhapus): selamatkan per baris.
+      if (error) failedChunks.push(chunk);
+      else processed += chunk.length;
+    });
+    for (const chunk of failedChunks) {
       for (const row of chunk) {
         const { error: rowError } = await supabase.from(name).upsert(row, { onConflict: pk });
         if (rowError) {
@@ -475,6 +577,7 @@ export async function restoreBackup(supabase, config, key) {
         }
       }
     }
+    logStage(`restore tabel ${name}: ${processed} diproses, ${failed} gagal`);
     results.push({ table: name, processed, failed, ...(errors.length ? { errors } : {}) });
   }
   const unknownTables = Object.keys(payload.tables)
