@@ -44,6 +44,7 @@ describe('PwaUpdatePrompt', () => {
   let PwaUpdatePrompt;
 
   beforeEach(async () => {
+    sessionStorage.clear();
     applyUpdateMock.mockReset().mockResolvedValue(true);
     dismissUpdateMock.mockReset();
     subscribeMock.mockReset().mockImplementation(() => () => {});
@@ -90,9 +91,7 @@ describe('PwaUpdatePrompt', () => {
 
     expect(screen.getByText('Update baru tersedia')).toBeTruthy();
     expect(
-      screen.getByText(
-        'Versi terbaru Kakarama Room tersedia. Muat ulang aplikasi untuk menggunakan versi terbaru.',
-      ),
+      screen.getByText(/Versi terbaru Kakarama Room tersedia/),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Muat Ulang' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Nanti' })).toBeTruthy();
@@ -173,8 +172,55 @@ describe('PwaUpdatePrompt', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText('Gagal memperbarui aplikasi. Coba lagi.')).toBeTruthy();
+      expect(screen.getByText(/Gagal memperbarui aplikasi/)).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Muat Ulang' }).disabled).toBe(false);
     });
+    // Form dirty: fallback tidak jalan diam-diam, tapi tombolnya tersedia.
+    expect(forceAppUpdateMock).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Perbarui sekarang' })).toBeTruthy();
+  });
+
+  it('gagal + form dirty: Perbarui sekarang minta konfirmasi dulu, lalu jalur paksa', async () => {
+    getStateMock.mockReturnValue(available);
+    applyUpdateMock.mockResolvedValue(false);
+    renderPrompt(PwaUpdatePrompt);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Muat Ulang' }));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Perbarui sekarang' })).toBeTruthy();
+    });
+    expect(forceAppUpdateMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Perbarui sekarang' }));
+    });
+    expect(screen.getByText(/Form belum tersimpan dan bisa hilang/)).toBeTruthy();
+    expect(forceAppUpdateMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Tetap perbarui' }));
+    });
+    expect(forceAppUpdateMock).toHaveBeenCalledWith({ targetVersion: 'baru' });
+  });
+
+  it('gagal otomatis + form bersih: fallback jalur paksa jalan sendiri sekali', async () => {
+    vi.useFakeTimers();
+    isFormDirtyMock.mockReturnValue(false);
+    getStateMock.mockReturnValue(available);
+    applyUpdateMock.mockResolvedValue(false);
+    renderPrompt(PwaUpdatePrompt);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    await act(async () => {});
+
+    expect(applyUpdateMock).toHaveBeenCalledTimes(1);
+    expect(forceAppUpdateMock).toHaveBeenCalledTimes(1);
+    expect(forceAppUpdateMock).toHaveBeenCalledWith({ targetVersion: 'baru' });
+    expect(screen.queryByText(/Gagal memperbarui aplikasi/)).toBeNull();
+    vi.useRealTimers();
   });
 });

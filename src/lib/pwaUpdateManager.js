@@ -11,12 +11,18 @@
  *
  * This module never clears storage. It checks for updates periodically and
  * when the tab becomes visible again, so a deploy is picked up without the
- * user clearing cache. A reload only happens inside `applyUpdate()` after a
- * real `controllerchange` (the prompt decides when that is safe).
+ * user clearing cache. A reload only happens inside `applyUpdate()` after the
+ * new worker takes over — signalled by `controllerchange`, or by the worker
+ * reaching `activated` when that event never reaches the page (Safari pages
+ * restored from the Back-Forward Cache). The prompt decides when applying is
+ * safe, and owns the force-update fallback when activation fails.
  */
 
 const SKIP_WAITING = { type: 'SKIP_WAITING' };
-const CONTROLLER_CHANGE_TIMEOUT_MS = 10000;
+// Safari iOS bisa lambat menghapus cache lama saat worker baru aktivasi;
+// 10 detik terbukti kurang di HP. Ini pelengkap saja — fallback jalur paksa
+// di PwaUpdatePrompt yang menyelesaikan kegagalan, bukan timeout ini.
+const ACTIVATION_TIMEOUT_MS = 20000;
 const UPDATE_CHECK_INTERVAL_MS = 45 * 60 * 1000;
 
 let initialized = false;
@@ -34,6 +40,8 @@ let notifyCounter = 0;
 let activatingPromise = null;
 let pendingResolve = null;
 let pendingTimeout = null;
+let pendingWorker = null;
+let pendingWorkerHandler = null;
 let reloaded = false;
 let updateTimer = null;
 let visibilityHandler = null;
@@ -49,16 +57,35 @@ function setState(next) {
   }
 }
 
+function logUpdateFailure(reason, error) {
+  // Alasan gagal dicatat terstruktur supaya kejadian berikutnya bisa
+  // didiagnosis dari console, bukan ditebak dari teks merah di UI.
+  try {
+    console.warn('[pwa-update] gagal', { reason, error: error ?? null });
+  } catch (_error) {
+    // Console tidak tersedia: jangan sampai logging merusak lifecycle.
+  }
+}
+
 function clearActivation() {
   if (pendingTimeout !== null) {
     clearTimeout(pendingTimeout);
     pendingTimeout = null;
   }
+  if (pendingWorker && pendingWorkerHandler) {
+    try {
+      pendingWorker.removeEventListener?.('statechange', pendingWorkerHandler);
+    } catch (_error) {
+      // Abaikan: listener yatim tidak berbahaya, finishActivation menjaga.
+    }
+  }
+  pendingWorker = null;
+  pendingWorkerHandler = null;
   pendingResolve = null;
   activatingPromise = null;
 }
 
-function finishActivation(result, { error = false } = {}) {
+function finishActivation(result, { error = false, errorReason = null } = {}) {
   const resolve = pendingResolve;
   if (!resolve) return;
 
@@ -67,10 +94,15 @@ function finishActivation(result, { error = false } = {}) {
   if (result) {
     setState({ state: 'idle', registration });
   } else {
-    setState({ state: 'available', registration, error });
+    setState({ state: 'available', registration, error, errorReason });
   }
 
   resolve(result);
+}
+
+function failActivation(reason, error) {
+  logUpdateFailure(reason, error);
+  finishActivation(false, { error: true, errorReason: reason });
 }
 
 function reloadOnce() {
@@ -88,6 +120,27 @@ function onControllerChange() {
   if (!activatingPromise) return;
   reloadOnce();
   finishActivation(true);
+}
+
+function onWorkerStateChange(worker) {
+  if (!activatingPromise) return;
+  if (worker.state === 'activated') {
+    // Tanda sukses kedua selain controllerchange: di Safari, halaman yang
+    // dipulihkan dari Back-Forward Cache bisa tidak menerima
+    // controllerchange walau worker baru sudah aktif.
+    reloadOnce();
+    finishActivation(true);
+  } else if (worker.state === 'installed') {
+    // Worker yang tadi masih installing sekarang waiting: kirim ulang
+    // SKIP_WAITING, pesan saat installing belum tentu dihormati browser.
+    try {
+      worker.postMessage(SKIP_WAITING);
+    } catch (error) {
+      failActivation('postmessage-error', error);
+    }
+  } else if (worker.state === 'redundant') {
+    failActivation('worker-redundant');
+  }
 }
 
 function notifyWaiting(reg) {
@@ -122,9 +175,12 @@ function watchInstalling(reg) {
 export function checkForUpdate() {
   try {
     const result = registration?.update?.();
-    if (result && typeof result.catch === 'function') result.catch(() => {});
+    if (result && typeof result.catch === 'function') {
+      result.catch((error) => logUpdateFailure('registration-update-error', error));
+    }
     return result;
-  } catch (_error) {
+  } catch (error) {
+    logUpdateFailure('registration-update-error', error);
     return undefined;
   }
 }
@@ -205,7 +261,7 @@ export function initServiceWorkerUpdates({ container = navigator.serviceWorker, 
  * Subscribe to lifecycle state changes. Fires synchronously with the current
  * state so React can hydrate its snapshot without a race.
  *
- * @param {(state: { state: string, registration: object|null, error?: boolean }) => void} listener
+ * @param {(state: { state: string, registration: object|null, error?: boolean, errorReason?: string|null }) => void} listener
  * @returns {() => void} unsubscribe
  */
 export function subscribe(listener) {
@@ -230,28 +286,59 @@ export function dismissUpdate() {
 
 /**
  * Activate the waiting worker and reload once the new controller takes over.
+ * Resolves false (with `errorReason` in state + a console warning) when
+ * activation cannot complete; the caller owns the force-update fallback so
+ * a failure is never a dead end.
  *
  * @returns {Promise<boolean>} true when the reload was triggered.
  */
 export function applyUpdate() {
   if (activatingPromise) return activatingPromise;
 
-  const waiting = registration?.waiting;
-  if (!waiting) return Promise.resolve(false);
+  // Cek ulang saat tombol ditekan: worker bisa sudah pindah dari waiting ke
+  // installing/active (tab lain, PWA home screen), atau hilang sama sekali.
+  const worker = registration?.waiting || registration?.installing || null;
+  if (!worker) {
+    logUpdateFailure('no-waiting-worker');
+    if (currentState.state === 'available') {
+      setState({
+        state: 'available',
+        registration,
+        error: true,
+        errorReason: 'no-waiting-worker',
+      });
+    }
+    return Promise.resolve(false);
+  }
+
+  if (worker.state === 'activated') {
+    // Worker baru sudah aktif, halaman ini saja yang belum reload.
+    reloadOnce();
+    setState({ state: 'idle', registration });
+    return Promise.resolve(true);
+  }
 
   setState({ state: 'activating', registration });
 
   activatingPromise = new Promise((resolve) => {
     pendingResolve = resolve;
+    pendingWorker = worker;
+    pendingWorkerHandler = () => onWorkerStateChange(worker);
+    try {
+      worker.addEventListener?.('statechange', pendingWorkerHandler);
+    } catch (_error) {
+      // Tanpa listener statechange, controllerchange + timeout tetap menjaga.
+      pendingWorkerHandler = null;
+    }
 
     pendingTimeout = setTimeout(() => {
-      finishActivation(false, { error: true });
-    }, CONTROLLER_CHANGE_TIMEOUT_MS);
+      failActivation('activation-timeout');
+    }, ACTIVATION_TIMEOUT_MS);
 
     try {
-      waiting.postMessage(SKIP_WAITING);
-    } catch (_error) {
-      finishActivation(false, { error: true });
+      worker.postMessage(SKIP_WAITING);
+    } catch (error) {
+      failActivation('postmessage-error', error);
     }
   });
 

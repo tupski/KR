@@ -47,6 +47,12 @@ const RELOADED_FOR_KEY = 'kr:app-update-reloaded-for';
  * unregister SW + reload; sesi & draft selamat). Form bersih -> jalur
  * paksa jalan otomatis setelah pemberitahuan singkat, maksimal sekali
  * per versi target. Form dirty -> banner menunggu, tidak reload paksa.
+ *
+ * Kalau jalur service worker gagal (timeout aktivasi di Safari, worker
+ * waiting hilang, dsb.) user tidak boleh jalan buntu di teks merah:
+ * form bersih -> fallback jalur paksa otomatis, sekali per versi target;
+ * form dirty -> dialog menawarkan tombol "Perbarui sekarang" dengan
+ * konfirmasi eksplisit, tidak pernah reload paksa diam-diam.
  */
 export default function PwaUpdatePrompt() {
   const [snapshot, setSnapshot] = useState(() => getState());
@@ -62,6 +68,9 @@ export default function PwaUpdatePrompt() {
   const [forcing, setForcing] = useState(false);
   const busyRef = useRef(false);
   const autoTimerRef = useRef(null);
+  // Fallback otomatis maksimal sekali per mount, jaga-jaga reload jalur
+  // paksa tidak kunjung terjadi (targetVersion bisa null di sebagian kasus).
+  const fallbackAttemptedRef = useRef(false);
 
   useEffect(() => subscribe(setSnapshot), []);
 
@@ -74,18 +83,50 @@ export default function PwaUpdatePrompt() {
     busyRef.current = true;
     setBusy(true);
     setError(false);
+    setConfirmDirtyForce(false);
 
     let ok = false;
     try {
       ok = await applyUpdate();
-    } catch (_err) {
+    } catch (err) {
+      console.warn('[pwa-update] gagal', { reason: 'apply-error', error: err });
       ok = false;
+    }
+
+    if (!ok) {
+      // Jalur biasa gagal: jangan berhenti di teks merah. Form bersih ->
+      // fallback jalur paksa (hapus cache + unregister + reload; login &
+      // draft selamat), sekali per versi target. Form dirty -> serahkan
+      // ke dialog: tombol "Perbarui sekarang" + konfirmasi eksplisit.
+      const dirtyNow = isFormDirty();
+      setFormDirty(dirtyNow);
+      const targetVersion =
+        getAppUpdateState().pendingVersion || pendingVersion;
+      if (
+        !dirtyNow &&
+        !fallbackAttemptedRef.current &&
+        !hasForceUpdateBeenAttempted(targetVersion)
+      ) {
+        fallbackAttemptedRef.current = true;
+        try {
+          setForcing(true);
+          await forceAppUpdate({ targetVersion });
+          ok = true;
+        } catch (err) {
+          console.warn('[pwa-update] gagal', {
+            reason: 'force-update-error',
+            error: err,
+          });
+        } finally {
+          setForcing(false);
+        }
+      }
     }
 
     busyRef.current = false;
     setBusy(false);
     if (!ok) setError(true);
-  }, []);
+  }, [pendingVersion]);
 
   // Pantau status dirty selama update menunggu: form yang selesai diisi
   // (tersimpan/dibersihkan) membuat update aman diterapkan otomatis.
@@ -139,7 +180,11 @@ export default function PwaUpdatePrompt() {
     setForcing(true);
     try {
       await forceAppUpdate({ targetVersion: pendingVersion });
-    } catch (_err) {
+    } catch (err) {
+      console.warn('[pwa-update] gagal', {
+        reason: 'force-update-error',
+        error: err,
+      });
       busyRef.current = false;
       setForcing(false);
       setError(true);
@@ -176,7 +221,9 @@ export default function PwaUpdatePrompt() {
   // Jalur otomatis: hanya saat form bersih dan belum pernah reload untuk
   // versi pending ini.
   useEffect(() => {
-    if (!available || formDirty || isActivating) return undefined;
+    // Setelah gagal sekali, jangan coba otomatis berulang-ulang: user yang
+    // memutuskan lewat dialog (Muat Ulang lagi / Perbarui sekarang).
+    if (!available || formDirty || isActivating || error) return undefined;
     const pendingVersion = getAppUpdateState().pendingVersion;
     try {
       if (
@@ -200,7 +247,7 @@ export default function PwaUpdatePrompt() {
       if (autoTimerRef.current) clearTimeout(autoTimerRef.current);
       autoTimerRef.current = null;
     };
-  }, [available, formDirty, isActivating, handleApply]);
+  }, [available, formDirty, isActivating, error, handleApply]);
 
   const handleOpenChange = useCallback((nextOpen) => {
     if (!nextOpen) dismissUpdate();
@@ -334,7 +381,13 @@ export default function PwaUpdatePrompt() {
         </DialogHeader>
         {error && (
           <p className="text-sm font-medium text-destructive" role="alert">
-            Gagal memperbarui aplikasi. Coba lagi.
+            Gagal memperbarui aplikasi. Coba lagi, atau tekan Perbarui
+            sekarang untuk memperbarui lewat jalur paksa.
+          </p>
+        )}
+        {error && confirmDirtyForce && formDirty && (
+          <p className="text-sm text-slate-700">
+            Form belum tersimpan dan bisa hilang. Tetap perbarui?
           </p>
         )}
         <DialogFooter className="flex-col-reverse gap-2 sm:flex-row">
@@ -346,10 +399,50 @@ export default function PwaUpdatePrompt() {
           >
             Nanti
           </Button>
-          <Button type="button" onClick={handleApply} disabled={isActivating}>
-            {isActivating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {isActivating ? 'Memuat ulang…' : 'Muat Ulang'}
-          </Button>
+          {error &&
+            (confirmDirtyForce && formDirty ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setConfirmDirtyForce(false)}
+                  disabled={forcing}
+                >
+                  Batal
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void handleForce()}
+                  disabled={forcing}
+                >
+                  {forcing && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {forcing ? 'Memperbarui…' : 'Tetap perbarui'}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button type="button" onClick={handleApply} disabled={isActivating}>
+                  {isActivating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {isActivating ? 'Memuat ulang…' : 'Muat Ulang'}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() =>
+                    formDirty ? setConfirmDirtyForce(true) : void handleForce()
+                  }
+                  disabled={isActivating || forcing}
+                >
+                  {forcing && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {forcing ? 'Memperbarui…' : 'Perbarui sekarang'}
+                </Button>
+              </>
+            ))}
+          {!error && (
+            <Button type="button" onClick={handleApply} disabled={isActivating}>
+              {isActivating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {isActivating ? 'Memuat ulang…' : 'Muat Ulang'}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

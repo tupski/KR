@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetPwaUpdateManagerForTests,
   applyUpdate,
+  checkForUpdate,
   dismissUpdate,
   getState,
   initServiceWorkerUpdates,
@@ -28,6 +29,7 @@ class FakeRegistration extends EventTarget {
     this.installing = null;
     this.waiting = null;
     this.active = null;
+    this.update = vi.fn().mockResolvedValue(undefined);
   }
 
   dispatchUpdateFound() {
@@ -199,16 +201,115 @@ describe('pwaUpdateManager', () => {
     expect(win.location.reload).toHaveBeenCalledTimes(1);
   });
 
-  it('applyUpdate resolves false with no waiting worker', async () => {
+  it('applyUpdate resolves false with no waiting worker and logs the reason', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const win = createWin();
     const container = new FakeContainer();
     await initServiceWorkerUpdates({ container, win });
 
     await expect(applyUpdate()).resolves.toBe(false);
     expect(win.location.reload).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[pwa-update] gagal',
+      expect.objectContaining({ reason: 'no-waiting-worker' }),
+    );
+    warn.mockRestore();
   });
 
-  it('applyUpdate times out without reloading', async () => {
+  it('applyUpdate uses the installing worker when waiting has already moved on', async () => {
+    const win = createWin();
+    const container = new FakeContainer();
+    const installing = new FakeWorker({ state: 'installed' });
+    container.registration.installing = installing;
+    await initServiceWorkerUpdates({ container, win });
+
+    const result = applyUpdate();
+    expect(installing.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+
+    container.controllerChanged();
+    await expect(result).resolves.toBe(true);
+    expect(win.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('applyUpdate reloads on worker activated even without controllerchange (bfcache Safari)', async () => {
+    const win = createWin();
+    const container = new FakeContainer();
+    const waiting = new FakeWorker({ state: 'installed' });
+    container.registration.waiting = waiting;
+    await initServiceWorkerUpdates({ container, win });
+
+    const result = applyUpdate();
+    waiting.setState('activating');
+    waiting.setState('activated');
+    waiting.setState('activated');
+
+    await expect(result).resolves.toBe(true);
+    expect(win.location.reload).toHaveBeenCalledTimes(1);
+    expect(getState().state).toBe('idle');
+  });
+
+  it('applyUpdate re-posts SKIP_WAITING when an installing worker becomes installed', async () => {
+    const win = createWin();
+    const container = new FakeContainer();
+    const installing = new FakeWorker({ state: 'installing' });
+    container.registration.installing = installing;
+    await initServiceWorkerUpdates({ container, win });
+
+    const result = applyUpdate();
+    expect(installing.postMessage).toHaveBeenCalledTimes(1);
+
+    installing.setState('installed');
+    expect(installing.postMessage).toHaveBeenCalledTimes(2);
+
+    installing.setState('activated');
+    await expect(result).resolves.toBe(true);
+    expect(win.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('applyUpdate resolves false with postmessage-error reason when postMessage throws', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const win = createWin();
+    const container = new FakeContainer();
+    const waiting = new FakeWorker({ state: 'installed' });
+    waiting.postMessage = vi.fn(() => {
+      throw new Error('worker gone');
+    });
+    container.registration.waiting = waiting;
+    await initServiceWorkerUpdates({ container, win });
+
+    await expect(applyUpdate()).resolves.toBe(false);
+    expect(win.location.reload).not.toHaveBeenCalled();
+    expect(getState().state).toBe('available');
+    expect(getState().error).toBe(true);
+    expect(getState().errorReason).toBe('postmessage-error');
+    expect(warn).toHaveBeenCalledWith(
+      '[pwa-update] gagal',
+      expect.objectContaining({ reason: 'postmessage-error' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('checkForUpdate logs registration-update-error instead of swallowing it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const container = new FakeContainer();
+    await initServiceWorkerUpdates({ container, win: createWin() });
+    warn.mockClear();
+
+    container.registration.update = vi
+      .fn()
+      .mockRejectedValue(new Error('network down'));
+    checkForUpdate();
+    await flush();
+
+    expect(warn).toHaveBeenCalledWith(
+      '[pwa-update] gagal',
+      expect.objectContaining({ reason: 'registration-update-error' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('applyUpdate times out without reloading and records activation-timeout', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.useFakeTimers();
     const win = createWin();
     const container = new FakeContainer();
@@ -217,12 +318,18 @@ describe('pwaUpdateManager', () => {
     await initServiceWorkerUpdates({ container, win });
 
     const result = applyUpdate();
-    await vi.advanceTimersByTimeAsync(10001);
+    await vi.advanceTimersByTimeAsync(20001);
 
     await expect(result).resolves.toBe(false);
     expect(win.location.reload).not.toHaveBeenCalled();
     expect(getState().state).toBe('available');
     expect(getState().error).toBe(true);
+    expect(getState().errorReason).toBe('activation-timeout');
+    expect(warn).toHaveBeenCalledWith(
+      '[pwa-update] gagal',
+      expect.objectContaining({ reason: 'activation-timeout' }),
+    );
+    warn.mockRestore();
   });
 
   it('registers the service worker only once', async () => {
