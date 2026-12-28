@@ -1,17 +1,20 @@
 /* eslint-env node */
 /* global process, Buffer */
 // ── API Backup & Restore Database (khusus super_admin) ─────────────────────
-// GET  /api/backup                      -> status konfigurasi + daftar backup
+// GET  /api/backup                      -> status + daftar backup + pengaturan
 // GET  /api/backup?action=download&key= -> unduh file backup
-// POST /api/backup { action: 'backup' } -> backup manual ke R2
+// PUT  /api/backup { settings }         -> simpan pengaturan backup
+// POST /api/backup { action: 'backup', parts? } -> backup manual ke R2
+//      parts kosong = memakai bagian dari pengaturan tersimpan
 // POST /api/backup { action: 'restore', key, confirm: 'RESTORE' }
 // DELETE /api/backup { key, confirm: 'HAPUS' } -> hapus satu file backup dari R2
 // Auth: JWT Supabase diverifikasi server, role super_admin dari user_roles.
 // Service role hanya dipakai di server. Secret tidak pernah di-response.
 import { createClient } from '@supabase/supabase-js';
 import {
-  createBackup, deleteBackup, describeSupabaseKey, downloadBackup, getR2Config, isValidBackupKey,
-  listBackups, restoreBackup,
+  BACKUP_GROUPS, createBackup, deleteBackup, describeSupabaseKey, downloadBackup,
+  getBackupSettings, getR2Config, isValidBackupKey, listBackups, restoreBackup,
+  saveBackupSettings, validateBackupParts, validateBackupSettings,
 } from './_lib/backup.js';
 
 // 60 detik = batas maksimum function Vercel Hobby; ekspor diparalelkan
@@ -91,12 +94,18 @@ export default async function handler(req, res) {
         res.setHeader('Content-Disposition', `attachment; filename="${key.split('/')[1]}"`);
         return res.status(200).send(data);
       }
+      const settings = await getBackupSettings(supabase);
       if (!r2.configured) {
-        return res.status(200).json({ configured: false, missing: r2.missing, backups: [], lastAutoBackup: null });
+        return res.status(200).json({
+          configured: false, missing: r2.missing, backups: [], lastAutoBackup: null,
+          settings, groups: BACKUP_GROUPS,
+        });
       }
-      const backups = await listBackups(r2);
+      const backups = await listBackups(r2, { withMeta: true });
       const lastAutoBackup = backups.find((b) => b.prefix === 'auto') || null;
-      return res.status(200).json({ configured: true, backups, lastAutoBackup });
+      return res.status(200).json({
+        configured: true, backups, lastAutoBackup, settings, groups: BACKUP_GROUPS,
+      });
     }
 
     if (req.method === 'POST') {
@@ -105,7 +114,15 @@ export default async function handler(req, res) {
       }
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
       if (body.action === 'backup') {
-        const result = await createBackup(supabase, r2, 'manual', { keyKind });
+        let parts;
+        if (body.parts !== undefined) {
+          const validated = validateBackupParts(body.parts);
+          if (validated.error) return res.status(400).json({ error: validated.error });
+          parts = validated.parts;
+        } else {
+          parts = (await getBackupSettings(supabase)).parts;
+        }
+        const result = await createBackup(supabase, r2, 'manual', { keyKind, parts });
         return res.status(200).json({ ok: true, ...result });
       }
       if (body.action === 'restore') {
@@ -119,6 +136,20 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, ...result });
       }
       return res.status(400).json({ error: 'Action tidak dikenal.' });
+    }
+
+    if (req.method === 'PUT') {
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const { settings, error } = validateBackupSettings(body.settings);
+      if (error) return res.status(400).json({ error });
+      await saveBackupSettings(supabase, settings);
+      console.log(
+        `[backup] pengaturan disimpan: auto=${settings.autoEnabled ? 'on' : 'off'} ` +
+        `jam=${settings.autoHourWib} WIB retensi=${settings.retentionDays} hari ` +
+        `maksFile=${settings.maxAutoFiles} tabel=${settings.parts.tables.length} ` +
+        `akunLogin=${settings.parts.authUsers}`,
+      );
+      return res.status(200).json({ ok: true, settings });
     }
 
     if (req.method === 'DELETE') {

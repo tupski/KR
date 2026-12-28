@@ -49,6 +49,200 @@ export const BACKUP_TABLES = [
   { name: 'menu_access_logs', pk: 'id' },
 ];
 
+// Kelompok bagian backup untuk dialog manual + pengaturan default.
+// Setiap tabel BACKUP_TABLES masuk tepat satu kelompok; akun login adalah
+// bagian tersendiri (parts.authUsers), bukan tabel.
+export const BACKUP_GROUPS = [
+  {
+    id: 'transaksi-keuangan',
+    label: 'Transaksi & Keuangan',
+    description: 'Transaksi check-in, pengeluaran, kategori, tagihan unit & fee.',
+    tables: [
+      'transactions', 'pengeluaran', 'pengeluaran_categories',
+      'tagihan_bulanan', 'tagihan_fee_lunas', 'tagihan_fee_lunas_items',
+    ],
+  },
+  {
+    id: 'kamar-apartemen',
+    label: 'Kamar & Apartemen',
+    description: 'Daftar lokasi apartemen dan nomor kamar/unit.',
+    tables: ['lokasi_apartemen', 'nomor_kamar'],
+  },
+  {
+    id: 'karyawan-akun',
+    label: 'Karyawan & Akun',
+    description: 'Karyawan, marketing, profil/role/izin user, penugasan lokasi, preferensi notifikasi.',
+    tables: [
+      'karyawan_list', 'marketing_list', 'user_profiles', 'user_roles',
+      'user_permissions', 'user_location_assignments',
+      'notification_preferences', 'push_subscriptions',
+    ],
+  },
+  {
+    id: 'pengaturan-lainnya',
+    label: 'Pengaturan & Lainnya',
+    description: 'Pengaturan sistem, hari libur, menu, request, notifikasi, dan log aktivitas.',
+    tables: [
+      'system_settings', 'national_holidays', 'menu_configuration',
+      'role_menu_visibility', 'requests', 'notifications',
+      'notification_reads', 'notification_hidden', 'activity_logs',
+      'menu_access_logs',
+    ],
+  },
+];
+
+export const BACKUP_SETTINGS_KEY = 'backup_settings';
+const ALL_TABLE_NAMES = BACKUP_TABLES.map((t) => t.name);
+
+// Default = perilaku sebelum ada pengaturan: auto on 02:00 WIB, retensi
+// 30 hari, tanpa batas jumlah file (0), semua bagian ikut.
+export const DEFAULT_BACKUP_SETTINGS = {
+  autoEnabled: true,
+  autoHourWib: 2,
+  retentionDays: 30,
+  maxAutoFiles: 0,
+  parts: { tables: [...ALL_TABLE_NAMES], authUsers: true },
+};
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+// Validasi bagian backup { tables: [...], authUsers: bool }.
+// Mengembalikan { parts } ternormalisasi (urutan tabel mengikuti
+// BACKUP_TABLES, tanpa duplikat) atau { error }.
+export function validateBackupParts(input) {
+  if (!isPlainObject(input)) return { error: 'Bagian backup tidak valid.' };
+  const tablesIn = input.tables === undefined ? [] : input.tables;
+  if (!Array.isArray(tablesIn) || tablesIn.some((t) => typeof t !== 'string')) {
+    return { error: 'Daftar tabel backup tidak valid.' };
+  }
+  const unknown = tablesIn.filter((t) => !ALL_TABLE_NAMES.includes(t));
+  if (unknown.length > 0) {
+    return { error: `Tabel tidak dikenal: ${unknown.join(', ')}` };
+  }
+  if (input.authUsers !== undefined && typeof input.authUsers !== 'boolean') {
+    return { error: 'Pilihan akun login tidak valid.' };
+  }
+  const wanted = new Set(tablesIn);
+  const tables = ALL_TABLE_NAMES.filter((t) => wanted.has(t));
+  const authUsers = input.authUsers === true;
+  if (tables.length === 0 && !authUsers) {
+    return { error: 'Pilih minimal satu bagian untuk dibackup.' };
+  }
+  return { parts: { tables, authUsers } };
+}
+
+// Kelompok yang tercakup penuh oleh parts (untuk label cakupan/UI).
+export function groupsForParts(parts) {
+  const wanted = new Set(parts?.tables || []);
+  const groups = BACKUP_GROUPS
+    .filter((g) => g.tables.every((t) => wanted.has(t)))
+    .map((g) => g.id);
+  const covered = new Set(BACKUP_GROUPS.filter((g) => groups.includes(g.id)).flatMap((g) => g.tables));
+  const partial = [...wanted].some((t) => !covered.has(t));
+  return { groups, partial, authUsers: parts?.authUsers === true };
+}
+
+export function isFullBackupParts(parts) {
+  return Boolean(parts) && parts.authUsers === true &&
+    ALL_TABLE_NAMES.every((t) => (parts.tables || []).includes(t));
+}
+
+// Validasi pengaturan backup lengkap. Field yang tidak dikirim memakai
+// default; field yang dikirim tapi salah ditolak dengan pesan jelas.
+export function validateBackupSettings(input) {
+  if (!isPlainObject(input)) return { error: 'Pengaturan backup tidak valid.' };
+  const d = DEFAULT_BACKUP_SETTINGS;
+  const settings = {
+    autoEnabled: input.autoEnabled === undefined ? d.autoEnabled : input.autoEnabled,
+    autoHourWib: input.autoHourWib === undefined ? d.autoHourWib : input.autoHourWib,
+    retentionDays: input.retentionDays === undefined ? d.retentionDays : input.retentionDays,
+    maxAutoFiles: input.maxAutoFiles === undefined ? d.maxAutoFiles : input.maxAutoFiles,
+    parts: d.parts,
+  };
+  if (typeof settings.autoEnabled !== 'boolean') {
+    return { error: 'Switch auto backup tidak valid.' };
+  }
+  if (!Number.isInteger(settings.autoHourWib) || settings.autoHourWib < 0 || settings.autoHourWib > 23) {
+    return { error: 'Jam auto backup harus bilangan bulat 0-23 (WIB).' };
+  }
+  if (!Number.isInteger(settings.retentionDays) || settings.retentionDays < 1 || settings.retentionDays > 3650) {
+    return { error: 'Retensi harus bilangan bulat 1-3650 hari.' };
+  }
+  if (!Number.isInteger(settings.maxAutoFiles) || settings.maxAutoFiles < 0 || settings.maxAutoFiles > 10000) {
+    return { error: 'Maksimal file auto backup harus bilangan bulat 0-10000 (0 = tanpa batas).' };
+  }
+  if (input.parts !== undefined) {
+    const { parts, error } = validateBackupParts(input.parts);
+    if (error) return { error };
+    settings.parts = parts;
+  }
+  return { settings };
+}
+
+// Baca pengaturan dari system_settings (key backup_settings). Belum ada /
+// rusak -> default, tidak pernah menggagalkan backup.
+export async function getBackupSettings(supabase) {
+  try {
+    const { data, error } = await supabase
+      .from('system_settings')
+      .select('value')
+      .eq('key', BACKUP_SETTINGS_KEY)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data?.value) return structuredClone(DEFAULT_BACKUP_SETTINGS);
+    const { settings, error: invalid } = validateBackupSettings(data.value);
+    if (invalid) {
+      logWarning(`pengaturan backup tersimpan tidak valid (${invalid}); memakai default.`);
+      return structuredClone(DEFAULT_BACKUP_SETTINGS);
+    }
+    return settings;
+  } catch (e) {
+    logWarning(`gagal membaca pengaturan backup (${e.message}); memakai default.`);
+    return structuredClone(DEFAULT_BACKUP_SETTINGS);
+  }
+}
+
+export async function saveBackupSettings(supabase, settings) {
+  const { error } = await supabase
+    .from('system_settings')
+    .upsert(
+      { key: BACKUP_SETTINGS_KEY, value: settings, updated_at: new Date().toISOString() },
+      { onConflict: 'key' },
+    );
+  if (error) throw new Error(`Gagal menyimpan pengaturan backup: ${error.message}`);
+  return settings;
+}
+
+// Keputusan cron: jalan hanya bila autoEnabled dan jam WIB saat ini sama
+// dengan autoHourWib, dan belum ada backup auto pada tanggal WIB yang sama
+// (anti-dobel bila cron terpicu dua kali / jam diubah setelah backup jalan).
+// WIB = UTC+7 tetap, tanpa DST.
+export function wibParts(now = new Date()) {
+  const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return {
+    hour: wib.getUTCHours(),
+    date: `${wib.getUTCFullYear()}-${p(wib.getUTCMonth() + 1)}-${p(wib.getUTCDate())}`,
+  };
+}
+
+export function cronDecision(settings, now = new Date(), existingKeys = []) {
+  if (!settings.autoEnabled) return { run: false, reason: 'auto backup nonaktif' };
+  const { hour, date } = wibParts(now);
+  if (hour !== settings.autoHourWib) {
+    return { run: false, reason: `bukan jam auto backup (sekarang ${hour}:00 WIB, diatur ${settings.autoHourWib}:00 WIB)` };
+  }
+  const alreadyToday = existingKeys.some((key) => {
+    if (!key.startsWith('auto/')) return false;
+    const d = parseBackupKeyDate(key);
+    return d !== null && wibParts(d).date === date;
+  });
+  if (alreadyToday) return { run: false, reason: 'backup otomatis hari ini sudah ada' };
+  return { run: true, reason: 'jadwal auto backup' };
+}
+
 export const BACKUP_PREFIXES = ['auto', 'manual', 'pre-restore'];
 export const AUTO_RETENTION_DAYS = 30;
 const PAGE_SIZE = 1000;
@@ -161,15 +355,34 @@ export function makeBackupKey(prefix, date = new Date()) {
   return `${prefix}/kr-backup-${stamp}.json.gz`;
 }
 
-// Retensi: hanya backup auto/ yang lebih tua dari batas yang boleh dihapus.
+// Retensi: hanya backup auto/ yang boleh dihapus otomatis, dengan dua
+// aturan gabungan: (1) lebih tua dari retentionDays, (2) bila jumlah file
+// auto melebihi maxAutoFiles (>0), yang paling lama dihapus sampai pas.
 // manual/ dan pre-restore/ tidak pernah disentuh.
-export function selectExpiredAutoBackups(keys, now = new Date(), retentionDays = AUTO_RETENTION_DAYS) {
+export function selectAutoBackupsToPrune(
+  keys,
+  now = new Date(),
+  { retentionDays = AUTO_RETENTION_DAYS, maxAutoFiles = 0 } = {},
+) {
+  const auto = keys
+    .filter((key) => isValidBackupKey(key) && key.startsWith('auto/'))
+    .map((key) => ({ key, date: parseBackupKeyDate(key) }))
+    .filter(({ date }) => date !== null)
+    .sort((a, b) => a.date - b.date); // paling lama dulu
   const cutoff = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
-  return keys.filter((key) => {
-    if (!isValidBackupKey(key) || !key.startsWith('auto/')) return false;
-    const date = parseBackupKeyDate(key);
-    return date !== null && date.getTime() < cutoff;
-  });
+  const doomed = new Set(auto.filter(({ date }) => date.getTime() < cutoff).map(({ key }) => key));
+  if (maxAutoFiles > 0) {
+    const survivors = auto.filter(({ key }) => !doomed.has(key));
+    const excess = survivors.length - maxAutoFiles;
+    if (excess > 0) {
+      for (const { key } of survivors.slice(0, excess)) doomed.add(key);
+    }
+  }
+  return auto.filter(({ key }) => doomed.has(key)).map(({ key }) => key);
+}
+
+export function selectExpiredAutoBackups(keys, now = new Date(), retentionDays = AUTO_RETENTION_DAYS) {
+  return selectAutoBackupsToPrune(keys, now, { retentionDays, maxAutoFiles: 0 });
 }
 
 // ── AWS Signature V4 ────────────────────────────────────────────────────────
@@ -294,8 +507,22 @@ const xmlUnescape = (s) => s
   .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
   .replace(/&amp;/g, '&');
 
-export async function listBackups(config) {
+// Sidecar metadata kecil di samping file backup (…​.meta.json) berisi
+// cakupan bagian yang dibackup, supaya daftar/UI bisa menampilkan label
+// cakupan tanpa mengunduh file backup yang besar. Backup lama tanpa
+// sidecar tetap valid; cakupannya dianggap tidak diketahui/lengkap.
+export function metaKeyFor(key) {
+  return isValidBackupKey(key) ? key.replace(/\.json\.gz$/, '.meta.json') : null;
+}
+
+const META_KEY_RE = /^(auto|manual|pre-restore)\/kr-backup-\d{8}-\d{6}Z\.meta\.json$/;
+export function isValidMetaKey(key) {
+  return typeof key === 'string' && META_KEY_RE.test(key);
+}
+
+export async function listBackups(config, { withMeta = false } = {}) {
   const items = [];
+  const metaKeys = new Set();
   let continuationToken = '';
   do {
     const params = new URLSearchParams({ 'list-type': '2', 'max-keys': '1000' });
@@ -304,6 +531,7 @@ export async function listBackups(config) {
     const xml = await res.text();
     for (const block of xml.match(/<Contents>[\s\S]*?<\/Contents>/g) || []) {
       const key = xmlUnescape((/<Key>([\s\S]*?)<\/Key>/.exec(block) || [])[1] || '');
+      if (isValidMetaKey(key)) { metaKeys.add(key); continue; }
       if (!isValidBackupKey(key)) continue;
       items.push({
         key,
@@ -318,7 +546,21 @@ export async function listBackups(config) {
       ? xmlUnescape((/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml) || [])[1] || '')
       : '';
   } while (continuationToken);
-  return items.sort((a, b) => (a.key < b.key ? 1 : -1));
+  items.sort((a, b) => (a.key < b.key ? 1 : -1));
+  if (withMeta) {
+    await mapWithConcurrency(items, 8, async (item) => {
+      const metaKey = metaKeyFor(item.key);
+      if (!metaKey || !metaKeys.has(metaKey)) { item.scope = null; return; }
+      try {
+        const res = await r2RequestOrThrow(config, 'GET', metaKey);
+        const meta = JSON.parse(await res.text());
+        item.scope = isPlainObject(meta?.parts) ? meta.parts : null;
+      } catch {
+        item.scope = null; // sidecar rusak/hilang tidak menggagalkan daftar
+      }
+    });
+  }
+  return items;
 }
 
 export async function downloadBackup(config, key) {
@@ -330,6 +572,9 @@ export async function downloadBackup(config, key) {
 export async function deleteBackup(config, key) {
   if (!isValidBackupKey(key)) throw new Error('Nama file backup tidak valid.');
   await r2RequestOrThrow(config, 'DELETE', key);
+  // Sidecar metadata ikut dihapus (best-effort; file utama sudah terhapus).
+  const metaKey = metaKeyFor(key);
+  if (metaKey) await r2Request(config, 'DELETE', metaKey).catch(() => null);
 }
 
 // ── Ekspor / impor tabel ────────────────────────────────────────────────────
@@ -545,10 +790,22 @@ export async function restoreAuthUsers(supabase, backupUsers) {
   return result;
 }
 
-export async function createBackup(supabase, config, prefix, { keyKind = null } = {}) {
+// parts = bagian yang dibackup { tables, authUsers }; default semua.
+// Backup parsial hanya mengekspor tabel terpilih; akun login hanya bila
+// dipilih (auth_users: null di file bila tidak dipilih, supaya restore
+// membedakannya dari "dipilih tapi gagal/kosong").
+export async function createBackup(supabase, config, prefix, { keyKind = null, parts = null } = {}) {
   const startedAt = Date.now();
-  logStage(`backup ${prefix} mulai (jenis key: ${keyKind || 'tidak dicek'})`);
-  if (keyKind && keyKind !== 'service_role_jwt') {
+  const { parts: selected, error: partsError } = validateBackupParts(
+    parts || DEFAULT_BACKUP_SETTINGS.parts,
+  );
+  if (partsError) throw new Error(partsError);
+  const tableDefs = BACKUP_TABLES.filter((t) => selected.tables.includes(t.name));
+  logStage(
+    `backup ${prefix} mulai (jenis key: ${keyKind || 'tidak dicek'}, ` +
+    `${tableDefs.length} tabel, akun login ${selected.authUsers ? 'ikut' : 'tidak ikut'})`,
+  );
+  if (selected.authUsers && keyKind && keyKind !== 'service_role_jwt') {
     logWarning(
       `SUPABASE_SERVICE_ROLE_KEY jenis "${keyKind}", bukan legacy service_role JWT — ` +
       'ekspor akun login kemungkinan gagal walau ekspor tabel bisa jalan.',
@@ -556,27 +813,47 @@ export async function createBackup(supabase, config, prefix, { keyKind = null } 
   }
   // Tabel dan akun login diekspor bersamaan.
   const [{ tables, warnings }, auth] = await Promise.all([
-    exportAllTables(supabase),
-    exportAuthUsers(supabase, { keyKind }),
+    exportAllTables(supabase, { tables: tableDefs }),
+    selected.authUsers
+      ? exportAuthUsers(supabase, { keyKind })
+      : Promise.resolve({ users: [], warning: null }),
   ]);
   if (auth.warning) warnings.push(auth.warning);
   for (const w of warnings) logWarning(`${w.table}: ${w.error}`);
+  const scope = { ...selected, ...groupsForParts(selected), full: isFullBackupParts(selected) };
   const payload = {
     format: 'kr-backup-v1',
     createdAt: new Date().toISOString(),
     prefix,
+    parts: scope,
     tables,
-    auth_users: auth.users,
+    auth_users: selected.authUsers ? auth.users : null,
   };
   const body = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
   const key = makeBackupKey(prefix);
   logStage(`upload mulai: ${key} (${body.length} byte gzip, ${auth.users.length} akun login)`);
   await r2RequestOrThrow(config, 'PUT', key, { body, contentType: 'application/gzip' });
+  // Sidecar metadata cakupan (kecil) untuk label daftar backup. Gagal
+  // menulis sidecar tidak menggagalkan backup yang sudah terupload.
+  try {
+    const meta = {
+      format: 'kr-backup-meta-v1', key, createdAt: payload.createdAt,
+      prefix, size: body.length, parts: scope,
+      authUserCount: auth.users.length,
+    };
+    await r2RequestOrThrow(config, 'PUT', metaKeyFor(key), {
+      body: Buffer.from(JSON.stringify(meta), 'utf8'),
+      contentType: 'application/json',
+    });
+  } catch (e) {
+    logWarning(`sidecar metadata ${key} gagal ditulis: ${e.message}`);
+  }
   logStage(`backup ${prefix} selesai: ${key} dalam ${Date.now() - startedAt} ms`);
   return {
     key,
     size: body.length,
     createdAt: payload.createdAt,
+    parts: scope,
     rowCounts: Object.fromEntries(Object.entries(tables).map(([t, r]) => [t, r.length])),
     authUserCount: auth.users.length,
     warnings,
@@ -589,6 +866,8 @@ export async function restoreBackup(supabase, config, key, { keyKind = null } = 
   if (!isValidBackupKey(key)) throw new Error('Nama file backup tidak valid.');
 
   // 1) Backup pengaman kondisi saat ini WAJIB berhasil sebelum menyentuh data.
+  // Backup pengaman SELALU lengkap, apa pun pengaturan/bagian file yang
+  // direstore — tujuannya jalan kembali penuh.
   const safety = await createBackup(supabase, config, 'pre-restore', { keyKind });
 
   // 2) Unduh & parse file yang akan direstore.
@@ -648,12 +927,24 @@ export async function restoreBackup(supabase, config, key, { keyKind = null } = 
   }
   const unknownTables = Object.keys(payload.tables)
     .filter((t) => !BACKUP_TABLES.some((b) => b.name === t));
-  return { restoredFrom: key, safetyBackupKey: safety.key, authUsers, results, unknownTables };
+  const scope = isPlainObject(payload.parts)
+    ? payload.parts
+    : {
+      tables: Object.keys(payload.tables).filter((t) => ALL_TABLE_NAMES.includes(t)),
+      authUsers: Array.isArray(payload.auth_users),
+      legacy: true,
+    };
+  return {
+    restoredFrom: key, safetyBackupKey: safety.key, scope, authUsers, results, unknownTables,
+  };
 }
 
-export async function pruneExpiredAutoBackups(config, now = new Date()) {
+export async function pruneExpiredAutoBackups(config, now = new Date(), settings = null) {
   const items = await listBackups(config);
-  const expired = selectExpiredAutoBackups(items.map((i) => i.key), now);
+  const expired = selectAutoBackupsToPrune(items.map((i) => i.key), now, {
+    retentionDays: settings?.retentionDays ?? AUTO_RETENTION_DAYS,
+    maxAutoFiles: settings?.maxAutoFiles ?? 0,
+  });
   const deleted = [];
   const errors = [];
   for (const key of expired) {

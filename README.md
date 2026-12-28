@@ -73,14 +73,29 @@ restore database ke Cloudflare R2. Env yang dibutuhkan: `R2_ACCOUNT_ID`,
 (server-only, lihat tabel env di atas). Bila env R2 belum terpasang, menu
 menampilkan status "belum terkonfigurasi".
 
-- **Backup Sekarang** mengekspor semua tabel `public` yang dipakai aplikasi
+- **Pengaturan Backup** di menu yang sama: switch auto backup on/off, jam
+  backup (WIB), retensi auto-delete (hari), maksimal jumlah file otomatis
+  (0 = tanpa batas; lewat batas, file paling lama dihapus), dan bagian yang
+  dibackup per kelompok (Transaksi & Keuangan, Kamar & Apartemen, Karyawan
+  & Akun, Pengaturan & Lainnya, Akun Login). Tersimpan di `system_settings`
+  key `backup_settings`; default on, 02:00 WIB, 30 hari, tanpa batas,
+  semua bagian.
+- **Backup Sekarang** membuka dialog pilihan bagian (awal mengikuti
+  pengaturan, bisa diubah sekali jalan) lalu mengekspor tabel terpilih
   (daftar eksplisit di `api/_lib/backup.js`, paginasi 1000 baris per tabel)
-  plus daftar akun login Supabase Auth (id, email, metadata — tanpa
-  password/hash, memang tidak tersedia) menjadi
-  `manual/kr-backup-<timestamp>Z.json.gz` di R2.
-- **Auto-backup** berjalan harian via Vercel Cron pukul 19:00 UTC (02:00 WIB)
-  ke prefix `auto/`; backup `auto/` lebih tua dari 30 hari dihapus otomatis,
-  `manual/` dan `pre-restore/` tidak pernah dihapus otomatis.
+  plus daftar akun login Supabase Auth bila dipilih (id, email, metadata —
+  tanpa password/hash, memang tidak tersedia) menjadi
+  `manual/kr-backup-<timestamp>Z.json.gz` di R2. Cakupan bagian tercatat di
+  file backup dan sidecar kecil `.meta.json` untuk label daftar backup;
+  restore file parsial hanya memulihkan bagian yang ada di file.
+- **Auto-backup**: Vercel Hobby membatasi cron 1x/hari per job, jadi
+  `vercel.json` mendaftarkan 24 entri harian (satu per jam UTC) ke
+  `/api/backup-cron`; endpoint hanya benar-benar backup bila switch on dan
+  jam WIB cocok dengan pengaturan, dan belum ada backup otomatis pada
+  tanggal WIB yang sama. Hasilnya ke prefix `auto/`; retensi hari + batas
+  jumlah file diterapkan sesudahnya, `manual/` dan `pre-restore/` tidak
+  pernah dihapus otomatis. Daftar backup dipisah tab Semua/Manual/Otomatis
+  (pengaman sebelum restore tampil di Semua).
 - **Hapus backup** per file dari daftar, dengan dialog peringatan merah
   (nama file, tanggal, ukuran, dampak permanen) dan konfirmasi ketik `HAPUS`
   yang juga divalidasi di server. Hanya file backup di bucket sendiri.
