@@ -1,0 +1,126 @@
+/* eslint-env node */
+/* global process, Buffer */
+// ── API Backup & Restore Database (khusus super_admin) ─────────────────────
+// GET  /api/backup                      -> status konfigurasi + daftar backup
+// GET  /api/backup?action=download&key= -> unduh file backup
+// POST /api/backup { action: 'backup' } -> backup manual ke R2
+// POST /api/backup { action: 'restore', key, confirm: 'RESTORE' }
+// Auth: JWT Supabase diverifikasi server, role super_admin dari user_roles.
+// Service role hanya dipakai di server. Secret tidak pernah di-response.
+import { createClient } from '@supabase/supabase-js';
+import {
+  createBackup, downloadBackup, getR2Config, isValidBackupKey,
+  listBackups, restoreBackup,
+} from './_lib/backup.js';
+
+export const config = { maxDuration: 60 };
+
+function getSupabaseConfig() {
+  return {
+    url: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
+    anonKey:
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY,
+    serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+}
+
+async function requireSuperAdmin(req, res) {
+  const { url, anonKey, serviceKey } = getSupabaseConfig();
+  if (!url || !anonKey || !serviceKey) {
+    res.status(500).json({ error: 'Konfigurasi Supabase server belum lengkap.' });
+    return null;
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Autentikasi diperlukan.' });
+    return null;
+  }
+  const authClient = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: userData, error: authError } = await authClient.auth.getUser(token);
+  const user = userData?.user;
+  if (authError || !user) {
+    res.status(401).json({ error: 'Sesi tidak valid atau kedaluwarsa.' });
+    return null;
+  }
+  const supabase = createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: roleRow, error: roleError } = await supabase
+    .from('user_roles')
+    .select('role')
+    .eq('user_id', user.id)
+    .maybeSingle();
+  if (roleError) {
+    res.status(500).json({ error: 'Gagal memeriksa hak akses.' });
+    return null;
+  }
+  if (roleRow?.role !== 'super_admin') {
+    res.status(403).json({ error: 'Hanya Super Admin yang dapat mengakses backup & restore.' });
+    return null;
+  }
+  return { supabase, user };
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const auth = await requireSuperAdmin(req, res);
+  if (!auth) return undefined;
+  const { supabase } = auth;
+  const r2 = getR2Config();
+
+  try {
+    if (req.method === 'GET') {
+      if (req.query?.action === 'download') {
+        if (!r2.configured) {
+          return res.status(503).json({ configured: false, missing: r2.missing, error: 'Cloudflare R2 belum terkonfigurasi.' });
+        }
+        const key = String(req.query?.key || '');
+        if (!isValidBackupKey(key)) {
+          return res.status(400).json({ error: 'Nama file backup tidak valid.' });
+        }
+        const data = await downloadBackup(r2, key);
+        res.setHeader('Content-Type', 'application/gzip');
+        res.setHeader('Content-Disposition', `attachment; filename="${key.split('/')[1]}"`);
+        return res.status(200).send(data);
+      }
+      if (!r2.configured) {
+        return res.status(200).json({ configured: false, missing: r2.missing, backups: [], lastAutoBackup: null });
+      }
+      const backups = await listBackups(r2);
+      const lastAutoBackup = backups.find((b) => b.prefix === 'auto') || null;
+      return res.status(200).json({ configured: true, backups, lastAutoBackup });
+    }
+
+    if (req.method === 'POST') {
+      if (!r2.configured) {
+        return res.status(503).json({ configured: false, missing: r2.missing, error: 'Cloudflare R2 belum terkonfigurasi.' });
+      }
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      if (body.action === 'backup') {
+        const result = await createBackup(supabase, r2, 'manual');
+        return res.status(200).json({ ok: true, ...result });
+      }
+      if (body.action === 'restore') {
+        if (body.confirm !== 'RESTORE') {
+          return res.status(400).json({ error: 'Konfirmasi restore tidak valid.' });
+        }
+        if (!isValidBackupKey(body.key)) {
+          return res.status(400).json({ error: 'Nama file backup tidak valid.' });
+        }
+        const result = await restoreBackup(supabase, r2, body.key);
+        return res.status(200).json({ ok: true, ...result });
+      }
+      return res.status(400).json({ error: 'Action tidak dikenal.' });
+    }
+
+    return res.status(405).json({ error: 'Method tidak diizinkan.' });
+  } catch (error) {
+    console.error('[backup] gagal:', error?.message);
+    return res.status(500).json({ error: error?.message || 'Terjadi kesalahan pada backup/restore.' });
+  }
+}

@@ -49,6 +49,8 @@ Gunakan project Supabase dan Blob khusus development/staging untuk pengujian. Ja
 | `SUPABASE_SERVICE_ROLE_KEY` | Service-role key; hanya untuk fungsi server yang memerlukannya |
 | `BLOB_READ_WRITE_TOKEN` | Token Vercel Blob; server-only |
 | `VERCEL_BLOB_STORE_ID` / `VERCEL_BLOB_BASE_URL` | Konfigurasi store untuk proxy Blob |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` | Cloudflare R2 untuk backup database; server-only |
+| `CRON_SECRET` | Secret endpoint cron auto-backup; server-only |
 
 Supabase URL dan publishable key juga dapat dikonfigurasi lewat alias server `SUPABASE_URL` dan `SUPABASE_ANON_KEY`. Lihat [`.env.example`](.env.example) sebagai titik awal; jangan commit file `.env`, token, atau kredensial akun. Semua variabel berprefix `VITE_` dapat terekspos dalam bundle frontend.
 
@@ -62,6 +64,26 @@ Schema awal dan perubahan database ada di [`supabase/`](supabase/).
 - [`migrations/`](supabase/migrations/): perubahan lanjutan, kebijakan akses, RPC dan indeks.
 
 Untuk project baru, tinjau dan terapkan schema dasar serta migrasi yang relevan secara berurutan. Jangan menjalankan ulang schema atau migrasi sembarangan pada database production. Akun operasional harus dibuat oleh administrator yang berwenang.
+
+### Backup & Restore Database (Cloudflare R2)
+
+Menu **Pengaturan → Backup & Restore** (khusus Super Admin) untuk backup dan
+restore database ke Cloudflare R2. Env yang dibutuhkan: `R2_ACCOUNT_ID`,
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, dan `CRON_SECRET`
+(server-only, lihat tabel env di atas). Bila env R2 belum terpasang, menu
+menampilkan status "belum terkonfigurasi".
+
+- **Backup Sekarang** mengekspor semua tabel `public` yang dipakai aplikasi
+  (daftar eksplisit di `api/_lib/backup.js`, paginasi 1000 baris per tabel)
+  menjadi `manual/kr-backup-<timestamp>Z.json.gz` di R2.
+- **Auto-backup** berjalan harian via Vercel Cron pukul 19:00 UTC (02:00 WIB)
+  ke prefix `auto/`; backup `auto/` lebih tua dari 30 hari dihapus otomatis,
+  `manual/` dan `pre-restore/` tidak pernah dihapus otomatis.
+- **Restore** meminta ketik `RESTORE`, membuat backup pengaman kondisi saat
+  ini ke `pre-restore/` terlebih dahulu, lalu upsert per primary key tanpa
+  truncate/delete massal. Hasil per tabel ditampilkan setelah restore.
+- Batasan: backup berupa JSON tabel `public`, bukan `pg_dump` — skema, RLS,
+  RPC, akun login (`auth.users`), dan file storage/Blob tidak ikut.
 
 ## Scripts
 

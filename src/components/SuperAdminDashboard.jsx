@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/customSupabaseClient';
 import {
-  Shield, Users, Settings, Activity, Building2, 
-  History, BarChart3, DoorOpen, LayoutGrid, Server
+  Shield, Users, Settings, Activity, Building2,
+  History, BarChart3, DoorOpen, LayoutGrid, Server, DatabaseBackup
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Badge } from './ui/badge';
@@ -13,6 +13,7 @@ import UserManagementModern from './admin/UserManagementModern';
 import LocationRoomManager from './admin/LocationRoomManager';
 import ActivityLogViewer, { ActivityLogDetail, normalizeLogDevice } from './admin/ActivityLogViewer';
 import GlobalSettings from './GlobalSettings';
+import BackupRestore from './admin/BackupRestore';
 
 const SuperAdminDashboard = () => {
   const [stats, setStats] = useState({
@@ -90,6 +91,9 @@ const SuperAdminDashboard = () => {
             </TabsTrigger>
             <TabsTrigger value="settings" className="rounded-xl px-6 data-[state=active]:bg-white data-[state=active]:shadow-sm">
               <Settings className="h-4 w-4 mr-2" /> Pengaturan
+            </TabsTrigger>
+            <TabsTrigger value="backup" className="rounded-xl px-6 data-[state=active]:bg-white data-[state=active]:shadow-sm">
+              <DatabaseBackup className="h-4 w-4 mr-2" /> Backup & Restore
             </TabsTrigger>
           </TabsList>
         </div>
@@ -184,6 +188,11 @@ const SuperAdminDashboard = () => {
         {/* --- Settings Tab --- */}
         <TabsContent value="settings">
           <GlobalSettings />
+        </TabsContent>
+
+        {/* --- Backup & Restore Tab (super_admin saja: dashboard ini) --- */}
+        <TabsContent value="backup">
+          <BackupRestore />
         </TabsContent>
       </Tabs>
       <ActivityLogDetail log={selectedLog} onClose={() => setSelectedLog(null)} />
