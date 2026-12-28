@@ -11,9 +11,17 @@
 // didahului backup pengaman prefix pre-restore/. Akun yang sudah ada tidak
 // pernah diubah passwordnya/ditimpa.
 //
+// Backup baru format kr-backup-v2: payload JSON di-gzip, lalu dienkripsi
+// AES-256-GCM dan ditandatangani HMAC-SHA256 (encrypt-then-MAC) dengan
+// kunci turunan HKDF dari env server BACKUP_ENCRYPTION_KEY. Backup lama
+// kr-backup-v1 (gzip JSON polos) tetap bisa dibaca saat restore, tapi
+// ditandai legacy tidak terenkripsi dan bagian identitasnya dilewati
+// (lihat LEGACY_SKIPPED_TABLES). Tanpa kunci yang valid, backup baru
+// GAGAL (fail-closed) — tidak pernah diam-diam menulis plaintext.
 // R2 diakses via S3-compatible API dengan SigV4 signing sendiri (tanpa
 // dependency baru). Env server-only: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
-// R2_SECRET_ACCESS_KEY, R2_BUCKET. Secret tidak pernah masuk response/log.
+// R2_SECRET_ACCESS_KEY, R2_BUCKET, BACKUP_ENCRYPTION_KEY. Secret tidak
+// pernah masuk response/log.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 
@@ -264,6 +272,239 @@ function logStage(message) {
 
 function logWarning(message) {
   console.error(`[backup] PERINGATAN: ${message}`);
+}
+
+// ── Enkripsi & integritas backup (format v2) ────────────────────────────────
+// Envelope yang disimpan (lalu di-gzip, nama file tetap .json.gz supaya
+// daftar/retensi lama tidak berubah):
+//   { format:'kr-backup-v2', createdAt, prefix,
+//     encryption:{ alg:'AES-256-GCM', iv:<b64 12 byte>, tag:<b64 16 byte> },
+//     ciphertext:<b64 dari gzip(payload JSON v1)>,
+//     hmac:<b64 HMAC-SHA256> }
+// HMAC dihitung atas string kanonis format|alg|iv|tag|ciphertext dan
+// diverifikasi (timingSafeEqual) SEBELUM dekripsi; tag GCM diverifikasi
+// saat dekripsi dengan AAD tetap. Kunci enkripsi dan kunci HMAC adalah
+// turunan HKDF-SHA256 terpisah dari BACKUP_ENCRYPTION_KEY (32 byte,
+// base64 atau hex) — satu env, dua kunci yang tidak saling bisa dipakai.
+export const BACKUP_FORMAT_V2 = 'kr-backup-v2';
+export const BACKUP_ENCRYPTION_ENV = 'BACKUP_ENCRYPTION_KEY';
+// Batas ukuran restore: file terkompresi dan hasil dekompresi. Backup
+// production saat ini jauh di bawah ini; batas mencegah zip-bomb / file
+// raksasa menghabiskan memori function sebelum verifikasi selesai.
+export const MAX_BACKUP_FILE_BYTES = 64 * 1024 * 1024;
+export const MAX_BACKUP_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
+export const MAX_BACKUP_TOTAL_ROWS = 2000000;
+export const MAX_BACKUP_AUTH_USERS = 10000;
+// Bagian identitas yang TIDAK direstore dari file legacy tak bertanda
+// tangan: sisipan user_roles/user_permissions/akun login dari file yang
+// ditamper tidak boleh diterima diam-diam. Backup v2 terenkripsi +
+// terverifikasi HMAC boleh memulihkan semuanya.
+export const LEGACY_SKIPPED_TABLES = ['user_roles', 'user_permissions'];
+
+export function parseBackupEncryptionKey(value) {
+  if (!value || typeof value !== 'string' || !value.trim()) return null;
+  const v = value.trim();
+  let buf = null;
+  if (/^[0-9a-fA-F]{64}$/.test(v)) buf = Buffer.from(v, 'hex');
+  else if (/^[A-Za-z0-9+/=_-]+$/.test(v)) {
+    try { buf = Buffer.from(v, 'base64'); } catch { buf = null; }
+  }
+  return buf && buf.length === 32 ? buf : null;
+}
+
+// Status tanpa membocorkan nilai kunci, untuk UI/status API.
+export function getBackupEncryptionStatus(env = process.env) {
+  const raw = env?.[BACKUP_ENCRYPTION_ENV];
+  if (!raw) return { configured: false, valid: false, missing: [BACKUP_ENCRYPTION_ENV] };
+  const valid = parseBackupEncryptionKey(raw) !== null;
+  return { configured: true, valid, missing: valid ? [] : [BACKUP_ENCRYPTION_ENV] };
+}
+
+// Kunci wajib untuk membuat backup baru / membuka backup v2. `override`
+// hanya untuk test (Buffer 32 byte atau string base64/hex).
+export function requireBackupEncryptionKey(override) {
+  const key = override === undefined
+    ? parseBackupEncryptionKey(process.env[BACKUP_ENCRYPTION_ENV])
+    : (Buffer.isBuffer(override) ? override : parseBackupEncryptionKey(override));
+  if (!key || key.length !== 32) {
+    throw new Error(
+      `Env ${BACKUP_ENCRYPTION_ENV} belum diset atau tidak valid (harus 32 byte, ` +
+      'base64/hex). Backup baru dibatalkan (fail-closed) supaya tidak ada backup ' +
+      'plaintext baru. Set env di Vercel (Production + Preview) lalu redeploy.',
+    );
+  }
+  return key;
+}
+
+function deriveBackupKeys(masterKey) {
+  const salt = Buffer.from('kr-backup-v2', 'utf8');
+  return {
+    encKey: Buffer.from(crypto.hkdfSync('sha256', masterKey, salt, 'kr-backup-v2 encryption', 32)),
+    macKey: Buffer.from(crypto.hkdfSync('sha256', masterKey, salt, 'kr-backup-v2 hmac', 32)),
+  };
+}
+
+function backupHmac(macKey, { iv, tag, ciphertext }) {
+  const canonical = [BACKUP_FORMAT_V2, 'AES-256-GCM', iv, tag, ciphertext].join('|');
+  return crypto.createHmac('sha256', macKey).update(canonical, 'utf8').digest();
+}
+
+// payload (objek v1) -> Buffer file siap upload (gzip envelope v2).
+export function encodeBackupPayload(payload, masterKey) {
+  const key = requireBackupEncryptionKey(masterKey);
+  const { encKey, macKey } = deriveBackupKeys(key);
+  const plaintext = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encKey, iv);
+  cipher.setAAD(Buffer.from(BACKUP_FORMAT_V2, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const envelope = {
+    format: BACKUP_FORMAT_V2,
+    createdAt: payload?.createdAt || null,
+    prefix: payload?.prefix || null,
+    encryption: {
+      alg: 'AES-256-GCM',
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+    },
+    ciphertext: ciphertext.toString('base64'),
+  };
+  envelope.hmac = backupHmac(macKey, {
+    iv: envelope.encryption.iv, tag: envelope.encryption.tag,
+    ciphertext: envelope.ciphertext,
+  }).toString('base64');
+  return zlib.gzipSync(Buffer.from(JSON.stringify(envelope), 'utf8'));
+}
+
+function gunzipBounded(buffer, label) {
+  try {
+    return zlib.gunzipSync(buffer, { maxOutputLength: MAX_BACKUP_DECOMPRESSED_BYTES });
+  } catch {
+    throw new Error(
+      `File backup rusak, bukan gzip, atau hasil dekompresi melebihi batas ` +
+      `${Math.round(MAX_BACKUP_DECOMPRESSED_BYTES / 1024 / 1024)} MB (${label}).`,
+    );
+  }
+}
+
+function validateBackupPayload(payload) {
+  if (payload?.format !== 'kr-backup-v1' || !isPlainObject(payload.tables)) {
+    throw new Error('Isi backup bukan format kr-backup-v1 yang dikenal.');
+  }
+  let totalRows = 0;
+  for (const rows of Object.values(payload.tables)) {
+    if (!Array.isArray(rows)) throw new Error('Isi backup tidak valid: tabel bukan daftar baris.');
+    totalRows += rows.length;
+  }
+  if (totalRows > MAX_BACKUP_TOTAL_ROWS) {
+    throw new Error(`Isi backup melebihi batas ${MAX_BACKUP_TOTAL_ROWS} baris.`);
+  }
+  if (Array.isArray(payload.auth_users) && payload.auth_users.length > MAX_BACKUP_AUTH_USERS) {
+    throw new Error(`Isi backup melebihi batas ${MAX_BACKUP_AUTH_USERS} akun login.`);
+  }
+  return payload;
+}
+
+// Buffer file dari R2 -> { payload, encrypted, legacy, format }.
+// v2: HMAC diverifikasi dulu, lalu dekripsi GCM; kunci salah / file
+// ditamper -> throw SEBELUM pemanggil menyentuh data apa pun.
+// v1 legacy: dikembalikan dengan legacy:true supaya pemanggil menandai
+// dan melewati bagian identitas (LEGACY_SKIPPED_TABLES + akun login).
+export function decodeBackupFile(buffer, masterKeyOverride) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error('File backup kosong.');
+  }
+  if (buffer.length > MAX_BACKUP_FILE_BYTES) {
+    throw new Error(
+      `File backup melebihi batas ukuran restore ` +
+      `${Math.round(MAX_BACKUP_FILE_BYTES / 1024 / 1024)} MB.`,
+    );
+  }
+  let outer;
+  try {
+    outer = JSON.parse(gunzipBounded(buffer, 'envelope').toString('utf8'));
+  } catch (e) {
+    if (e.message.includes('melebihi batas')) throw e;
+    throw new Error('File backup rusak atau bukan format backup KR.');
+  }
+  if (outer?.format === 'kr-backup-v1') {
+    return {
+      payload: validateBackupPayload(outer),
+      encrypted: false, legacy: true, format: 'kr-backup-v1',
+    };
+  }
+  if (outer?.format !== BACKUP_FORMAT_V2) {
+    throw new Error('File backup bukan format kr-backup-v1/v2 yang dikenal.');
+  }
+  const ivB64 = outer.encryption?.iv;
+  const tagB64 = outer.encryption?.tag;
+  if (outer.encryption?.alg !== 'AES-256-GCM' ||
+      typeof ivB64 !== 'string' || typeof tagB64 !== 'string' ||
+      typeof outer.ciphertext !== 'string' || typeof outer.hmac !== 'string') {
+    throw new Error('Envelope backup v2 tidak lengkap/rusak.');
+  }
+  const key = requireBackupEncryptionKey(masterKeyOverride);
+  const { encKey, macKey } = deriveBackupKeys(key);
+  const expected = backupHmac(macKey, { iv: ivB64, tag: tagB64, ciphertext: outer.ciphertext });
+  const provided = Buffer.from(outer.hmac, 'base64');
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+    throw new Error(
+      'Verifikasi integritas backup GAGAL (HMAC tidak cocok): file mungkin ' +
+      'ditamper/rusak atau BACKUP_ENCRYPTION_KEY tidak sama dengan saat backup ' +
+      'dibuat. Restore dibatalkan sebelum data diubah.',
+    );
+  }
+  let plaintext;
+  try {
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm', encKey, Buffer.from(ivB64, 'base64'),
+    );
+    decipher.setAAD(Buffer.from(BACKUP_FORMAT_V2, 'utf8'));
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    plaintext = Buffer.concat([
+      decipher.update(Buffer.from(outer.ciphertext, 'base64')),
+      decipher.final(),
+    ]);
+  } catch {
+    throw new Error(
+      'Dekripsi backup GAGAL (tag AES-GCM tidak cocok): file ditamper/rusak ' +
+      'atau kunci salah. Restore dibatalkan sebelum data diubah.',
+    );
+  }
+  let payload;
+  try {
+    payload = JSON.parse(gunzipBounded(plaintext, 'isi backup').toString('utf8'));
+  } catch (e) {
+    if (e.message.includes('melebihi batas')) throw e;
+    throw new Error('Isi backup terenkripsi rusak setelah dekripsi.');
+  }
+  return {
+    payload: validateBackupPayload(payload),
+    encrypted: true, legacy: false, format: BACKUP_FORMAT_V2,
+  };
+}
+
+// Allowlist kolom restore: hanya nama kolom identifier polos yang diteruskan
+// ke upsert; kunci aneh (mis. mengandung spasi/karakter PostgREST) dibuang.
+// Baris bukan objek / tanpa primary key tidak di-upsert (dihitung gagal).
+const COLUMN_NAME_RE = /^[a-z_][a-z0-9_]*$/;
+export function sanitizeRestoreRows(rows, pk) {
+  const pkColumns = String(pk).split(',').map((c) => c.trim());
+  const clean = [];
+  let rejected = 0;
+  for (const row of rows) {
+    if (!isPlainObject(row)) { rejected += 1; continue; }
+    const out = {};
+    for (const [col, value] of Object.entries(row)) {
+      if (COLUMN_NAME_RE.test(col)) out[col] = value;
+    }
+    if (pkColumns.some((c) => out[c] === undefined || out[c] === null)) {
+      rejected += 1;
+      continue;
+    }
+    clean.push(out);
+  }
+  return { rows: clean, rejected };
 }
 
 // Kenali jenis key Supabase TANPA menampilkan nilainya. Auth Admin API
@@ -550,13 +791,19 @@ export async function listBackups(config, { withMeta = false } = {}) {
   if (withMeta) {
     await mapWithConcurrency(items, 8, async (item) => {
       const metaKey = metaKeyFor(item.key);
-      if (!metaKey || !metaKeys.has(metaKey)) { item.scope = null; return; }
+      // encrypted: true = v2 terenkripsi, false = sidecar era plaintext
+      // (legacy), null = tanpa sidecar (status tidak tercatat, perlakukan
+      // sebagai legacy tidak terenkripsi di UI).
+      if (!metaKey || !metaKeys.has(metaKey)) {
+        item.scope = null; item.encrypted = null; return;
+      }
       try {
         const res = await r2RequestOrThrow(config, 'GET', metaKey);
         const meta = JSON.parse(await res.text());
         item.scope = isPlainObject(meta?.parts) ? meta.parts : null;
+        item.encrypted = meta?.encryption?.encrypted === true;
       } catch {
-        item.scope = null; // sidecar rusak/hilang tidak menggagalkan daftar
+        item.scope = null; item.encrypted = null;
       }
     });
   }
@@ -794,8 +1041,11 @@ export async function restoreAuthUsers(supabase, backupUsers) {
 // Backup parsial hanya mengekspor tabel terpilih; akun login hanya bila
 // dipilih (auth_users: null di file bila tidak dipilih, supaya restore
 // membedakannya dari "dipilih tapi gagal/kosong").
-export async function createBackup(supabase, config, prefix, { keyKind = null, parts = null } = {}) {
+export async function createBackup(supabase, config, prefix, { keyKind = null, parts = null, encryptionKey } = {}) {
   const startedAt = Date.now();
+  // Fail-closed SEBELUM ekspor: tanpa kunci valid tidak ada backup baru
+  // sama sekali, bukan backup plaintext diam-diam.
+  const masterKey = requireBackupEncryptionKey(encryptionKey);
   const { parts: selected, error: partsError } = validateBackupParts(
     parts || DEFAULT_BACKUP_SETTINGS.parts,
   );
@@ -829,7 +1079,7 @@ export async function createBackup(supabase, config, prefix, { keyKind = null, p
     tables,
     auth_users: selected.authUsers ? auth.users : null,
   };
-  const body = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const body = encodeBackupPayload(payload, masterKey);
   const key = makeBackupKey(prefix);
   logStage(`upload mulai: ${key} (${body.length} byte gzip, ${auth.users.length} akun login)`);
   await r2RequestOrThrow(config, 'PUT', key, { body, contentType: 'application/gzip' });
@@ -840,6 +1090,7 @@ export async function createBackup(supabase, config, prefix, { keyKind = null, p
       format: 'kr-backup-meta-v1', key, createdAt: payload.createdAt,
       prefix, size: body.length, parts: scope,
       authUserCount: auth.users.length,
+      encryption: { encrypted: true, format: BACKUP_FORMAT_V2, alg: 'AES-256-GCM+HMAC-SHA256' },
     };
     await r2RequestOrThrow(config, 'PUT', metaKeyFor(key), {
       body: Buffer.from(JSON.stringify(meta), 'utf8'),
@@ -851,6 +1102,8 @@ export async function createBackup(supabase, config, prefix, { keyKind = null, p
   logStage(`backup ${prefix} selesai: ${key} dalam ${Date.now() - startedAt} ms`);
   return {
     key,
+    encrypted: true,
+    format: BACKUP_FORMAT_V2,
     size: body.length,
     createdAt: payload.createdAt,
     parts: scope,
@@ -862,31 +1115,44 @@ export async function createBackup(supabase, config, prefix, { keyKind = null, p
 
 // Restore: upsert per PK, tanpa delete/truncate. Baris yang tidak ada di
 // backup dibiarkan apa adanya. Tabel di luar daftar / tanpa PK jelas dilewati.
-export async function restoreBackup(supabase, config, key, { keyKind = null } = {}) {
+export async function restoreBackup(supabase, config, key, { keyKind = null, encryptionKey } = {}) {
   if (!isValidBackupKey(key)) throw new Error('Nama file backup tidak valid.');
 
-  // 1) Backup pengaman kondisi saat ini WAJIB berhasil sebelum menyentuh data.
-  // Backup pengaman SELALU lengkap, apa pun pengaturan/bagian file yang
-  // direstore — tujuannya jalan kembali penuh.
-  const safety = await createBackup(supabase, config, 'pre-restore', { keyKind });
-
-  // 2) Unduh & parse file yang akan direstore.
-  const gz = await downloadBackup(config, key);
-  let payload;
-  try {
-    payload = JSON.parse(zlib.gunzipSync(gz).toString('utf8'));
-  } catch {
-    throw new Error('File backup rusak atau bukan format kr-backup-v1.');
+  // 1) Unduh + verifikasi DULU, sebelum menyentuh data apa pun (termasuk
+  // sebelum backup pengaman): batas ukuran, HMAC, dekripsi AES-GCM.
+  // File ditamper / kunci salah gagal di sini, nol upsert, nol akun dibuat.
+  const raw = await downloadBackup(config, key);
+  const { payload, encrypted, legacy, format } = decodeBackupFile(raw, encryptionKey);
+  const warnings = [];
+  if (legacy) {
+    const msg =
+      'File backup LEGACY tidak terenkripsi dan tidak bertanda tangan ' +
+      '(format kr-backup-v1). Bagian identitas (akun login, user_roles, ' +
+      'user_permissions) DILEWATI supaya sisipan dari file tak terverifikasi ' +
+      'tidak diterima; tabel lain tetap direstore.';
+    logWarning(`restore ${key}: ${msg}`);
+    warnings.push(msg);
+  } else {
+    logStage(`restore ${key}: integritas HMAC + dekripsi AES-GCM terverifikasi (${format})`);
   }
-  if (payload?.format !== 'kr-backup-v1' || typeof payload.tables !== 'object' || !payload.tables) {
-    throw new Error('File backup bukan format kr-backup-v1.');
-  }
 
-  // 3) Akun login dulu, supaya FK user_roles/user_profiles dll. nyambung.
-  //    Backup lama tanpa field auth_users tetap bisa direstore.
-  const authUsers = await restoreAuthUsers(supabase, payload.auth_users);
+  // 2) Backup pengaman kondisi saat ini WAJIB berhasil sebelum upsert.
+  // Selalu lengkap + terenkripsi; bila BACKUP_ENCRYPTION_KEY belum diset,
+  // restore berhenti di sini dengan data belum berubah.
+  const safety = await createBackup(supabase, config, 'pre-restore', { keyKind, encryptionKey });
 
-  // 4) Upsert per tabel sesuai urutan FK.
+  // 3) Akun login dulu (hanya dari backup terverifikasi), supaya FK
+  // user_roles/user_profiles dll. nyambung.
+  const authUsers = legacy
+    ? {
+      total: Array.isArray(payload.auth_users) ? payload.auth_users.length : 0,
+      created: [], existing: [], failed: [],
+      skipped: 'backup legacy tidak terenkripsi/tidak bertanda tangan',
+    }
+    : await restoreAuthUsers(supabase, payload.auth_users);
+
+  // 4) Upsert per tabel sesuai urutan FK, kolom di-allowlist, baris tanpa
+  // primary key ditolak. Tabel identitas dilewati untuk legacy.
   const results = [];
   for (const { name, pk } of BACKUP_TABLES) {
     const rows = payload.tables[name];
@@ -894,16 +1160,23 @@ export async function restoreBackup(supabase, config, key, { keyKind = null } = 
       results.push({ table: name, processed: 0, failed: 0, skipped: 'tidak ada di file backup' });
       continue;
     }
+    if (legacy && LEGACY_SKIPPED_TABLES.includes(name)) {
+      results.push({
+        table: name, processed: 0, failed: 0,
+        skipped: 'legacy tidak bertanda tangan — tabel identitas tidak direstore',
+      });
+      continue;
+    }
+    const { rows: cleanRows, rejected } = sanitizeRestoreRows(rows, pk);
     let processed = 0;
-    let failed = 0;
-    const errors = [];
+    let failed = rejected;
+    const errors = rejected > 0 ? [`${rejected} baris ditolak (bukan objek/tanpa primary key)`] : [];
     const chunks = [];
-    for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
-      chunks.push(rows.slice(i, i + UPSERT_CHUNK));
+    for (let i = 0; i < cleanRows.length; i += UPSERT_CHUNK) {
+      chunks.push(cleanRows.slice(i, i + UPSERT_CHUNK));
     }
     // Chunk dalam satu tabel paralel terbatas. Urutan antar-tabel tetap
-    // sekuensial mengikuti FK. Chunk yang gagal (mis. FK self-reference
-    // antar-chunk atau auth user sudah terhapus) diselamatkan per baris
+    // sekuensial mengikuti FK. Chunk yang gagal diselamatkan per baris
     // SETELAH semua chunk selesai, supaya baris induk sudah masuk.
     const failedChunks = [];
     await mapWithConcurrency(chunks, RESTORE_CHUNK_CONCURRENCY, async (chunk) => {
@@ -935,7 +1208,8 @@ export async function restoreBackup(supabase, config, key, { keyKind = null } = 
       legacy: true,
     };
   return {
-    restoredFrom: key, safetyBackupKey: safety.key, scope, authUsers, results, unknownTables,
+    restoredFrom: key, safetyBackupKey: safety.key, scope, authUsers, results,
+    unknownTables, encrypted, legacy, format, warnings,
   };
 }
 

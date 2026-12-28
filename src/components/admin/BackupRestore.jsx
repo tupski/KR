@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../../lib/customSupabaseClient';
 import { logActivityAsync } from '@/lib/activityLog';
 import {
-  DatabaseBackup, RefreshCw, Download, History, Trash2,
+  DatabaseBackup, RefreshCw, Download, History, Trash2, Lock, LockOpen,
   AlertTriangle, CheckCircle, Clock, HardDriveDownload, Settings2, Save,
 } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -54,6 +54,23 @@ function scopeLabel(backup, groups) {
   if (scope.partial) labels.push('sebagian tabel');
   if (scope.authUsers) labels.push('Akun Login');
   return labels.length ? `Parsial: ${labels.join(', ')}` : 'Parsial';
+}
+
+// Status enkripsi dari sidecar metadata (backup.encrypted):
+// true = v2 terenkripsi, false/null = legacy plaintext / tidak tercatat.
+function EncryptionBadge({ backup }) {
+  if (backup?.encrypted === true) {
+    return (
+      <Badge variant="outline" className="text-emerald-700 border-emerald-200 bg-emerald-50">
+        <Lock className="h-3 w-3 mr-1" /> Terenkripsi
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-amber-700 border-amber-300 bg-amber-50">
+      <LockOpen className="h-3 w-3 mr-1" /> Legacy tidak terenkripsi
+    </Badge>
+  );
 }
 
 // Checkbox per kelompok tabel + akun login. value = { tables, authUsers }.
@@ -126,6 +143,7 @@ const BackupRestore = () => {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [restoreResult, setRestoreResult] = useState(null);
   const [backupWarnings, setBackupWarnings] = useState([]);
+  const [encryption, setEncryption] = useState(null);
   const [settings, setSettings] = useState(null);
   const [groups, setGroups] = useState([]);
   const [listTab, setListTab] = useState('semua');
@@ -142,6 +160,7 @@ const BackupRestore = () => {
       setMissing(data.missing || []);
       setBackups(data.backups || []);
       setLastAutoBackup(data.lastAutoBackup || null);
+      if (data.encryption) setEncryption(data.encryption);
       if (data.settings) setSettings(data.settings);
       if (Array.isArray(data.groups)) setGroups(data.groups);
     } catch (error) {
@@ -316,7 +335,8 @@ const BackupRestore = () => {
             <DatabaseBackup className="h-5 w-5 text-slate-400" /> Backup &amp; Restore Database
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Backup tersimpan di Cloudflare R2. Bagian yang dibackup, jadwal auto-backup,
+            Backup baru terenkripsi AES-256-GCM + HMAC dan tersimpan di Cloudflare R2.
+            Bagian yang dibackup, jadwal auto-backup,
             retensi, dan batas jumlah file diatur di panel Pengaturan Backup di bawah.
           </p>
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-1">
@@ -360,6 +380,21 @@ const BackupRestore = () => {
         </div>
       )}
 
+
+      {encryption && !(encryption.configured && encryption.valid) && (
+        <div className="flex items-start gap-3 p-4 bg-red-50 rounded-2xl border border-red-200">
+          <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
+          <div className="text-xs text-red-800 leading-relaxed">
+            <strong>Kunci enkripsi backup belum terpasang/tidak valid.</strong>{' '}
+            Env <code>BACKUP_ENCRYPTION_KEY</code> wajib diset di Vercel
+            (Production + Preview) lalu redeploy. Selama belum terpasang,
+            backup baru <strong>gagal</strong> (tidak ada backup plaintext baru)
+            dan restore backup terenkripsi tidak bisa berjalan. Simpan salinan
+            kunci di password manager — kunci hilang = backup terenkripsi
+            tidak bisa direstore.
+          </div>
+        </div>
+      )}
 
       {settings && (
         <Card className="rounded-[2rem] border-slate-100 shadow-sm overflow-hidden">
@@ -506,6 +541,7 @@ const BackupRestore = () => {
                   {scopeLabel(backup, groups) && (
                     <Badge variant="outline">{scopeLabel(backup, groups)}</Badge>
                   )}
+                  <EncryptionBadge backup={backup} />
                   <Button
                     variant="outline"
                     size="sm"
@@ -556,6 +592,18 @@ const BackupRestore = () => {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-6 space-y-4">
+            {restoreResult.legacy && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                <strong>Backup legacy tidak terenkripsi/tidak bertanda tangan.</strong>{' '}
+                Bagian identitas (akun login, user_roles, user_permissions)
+                dilewati. {(restoreResult.warnings || []).join(' ')}
+              </p>
+            )}
+            {restoreResult.encrypted && (
+              <p className="text-xs text-emerald-800">
+                Integritas HMAC + dekripsi AES-256-GCM terverifikasi sebelum restore.
+              </p>
+            )}
             {restoreResult.authUsers && (
               <div className="text-xs text-slate-600 space-y-1">
                 <p className="font-semibold text-slate-800">Akun login</p>
@@ -648,6 +696,14 @@ const BackupRestore = () => {
                 </p>
                 {restoreStep === 1 ? (
                   <>
+                    {restoreTarget?.encrypted !== true && (
+                      <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                        <strong>Backup legacy tidak terenkripsi dan tidak
+                        bertanda tangan.</strong> Akun login, user_roles, dan
+                        user_permissions dari file ini <strong>tidak</strong>{' '}
+                        akan direstore; tabel lain tetap dipulihkan.
+                      </p>
+                    )}
                     <p>
                       <strong>Cakupan file ini:</strong>{' '}
                       {scopeLabel(restoreTarget, groups)

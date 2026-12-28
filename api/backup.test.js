@@ -35,6 +35,7 @@ vi.mock('./_lib/backup.js', () => ({
     parts: { tables: ['transactions'], authUsers: true },
   })),
   getR2Config: lib.getR2Config,
+  getBackupEncryptionStatus: () => ({ configured: true, valid: true, missing: [] }),
   isValidBackupKey: (key) => typeof key === 'string' &&
     /^(auto|manual|pre-restore)\/kr-backup-\d{8}-\d{6}Z\.json\.gz$/.test(key),
   listBackups: vi.fn(async () => []),

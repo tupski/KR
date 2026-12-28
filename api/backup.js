@@ -13,8 +13,9 @@
 import { createClient } from '@supabase/supabase-js';
 import {
   BACKUP_GROUPS, createBackup, deleteBackup, describeSupabaseKey, downloadBackup,
-  getBackupSettings, getR2Config, isValidBackupKey, listBackups, restoreBackup,
-  saveBackupSettings, validateBackupParts, validateBackupSettings,
+  getBackupEncryptionStatus, getBackupSettings, getR2Config, isValidBackupKey,
+  listBackups, restoreBackup, saveBackupSettings, validateBackupParts,
+  validateBackupSettings,
 } from './_lib/backup.js';
 
 // 60 detik = batas maksimum function Vercel Hobby; ekspor diparalelkan
@@ -95,16 +96,19 @@ export default async function handler(req, res) {
         return res.status(200).send(data);
       }
       const settings = await getBackupSettings(supabase);
+      // Hanya status (configured/valid), nilai kunci tidak pernah keluar.
+      const encryption = getBackupEncryptionStatus();
       if (!r2.configured) {
         return res.status(200).json({
           configured: false, missing: r2.missing, backups: [], lastAutoBackup: null,
-          settings, groups: BACKUP_GROUPS,
+          settings, groups: BACKUP_GROUPS, encryption,
         });
       }
       const backups = await listBackups(r2, { withMeta: true });
       const lastAutoBackup = backups.find((b) => b.prefix === 'auto') || null;
       return res.status(200).json({
         configured: true, backups, lastAutoBackup, settings, groups: BACKUP_GROUPS,
+        encryption,
       });
     }
 
