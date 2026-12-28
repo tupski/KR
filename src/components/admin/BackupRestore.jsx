@@ -3,12 +3,15 @@ import { supabase } from '../../lib/customSupabaseClient';
 import { logActivityAsync } from '@/lib/activityLog';
 import {
   DatabaseBackup, RefreshCw, Download, History, Trash2,
-  AlertTriangle, CheckCircle, Clock, HardDriveDownload,
+  AlertTriangle, CheckCircle, Clock, HardDriveDownload, Settings2, Save,
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../ui/card';
 import { Badge } from '../ui/badge';
+import { Switch } from '../ui/switch';
+import { Label } from '../ui/label';
+import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -39,6 +42,75 @@ async function authHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+
+// Label cakupan dari sidecar metadata (backup.scope). Backup lama tanpa
+// sidecar: cakupan tidak diketahui, diasumsikan lengkap.
+function scopeLabel(backup, groups) {
+  const scope = backup?.scope;
+  if (!scope) return null;
+  if (scope.full) return 'Lengkap';
+  const labels = (scope.groups || [])
+    .map((id) => groups.find((g) => g.id === id)?.label || id);
+  if (scope.partial) labels.push('sebagian tabel');
+  if (scope.authUsers) labels.push('Akun Login');
+  return labels.length ? `Parsial: ${labels.join(', ')}` : 'Parsial';
+}
+
+// Checkbox per kelompok tabel + akun login. value = { tables, authUsers }.
+function PartsPicker({ groups, value, onChange, disabled }) {
+  const selected = new Set(value?.tables || []);
+  const toggleGroup = (group, checked) => {
+    const next = new Set(selected);
+    for (const t of group.tables) {
+      if (checked) next.add(t); else next.delete(t);
+    }
+    onChange({ tables: [...next], authUsers: value?.authUsers === true });
+  };
+  return (
+    <div className="space-y-2">
+      {groups.map((group) => {
+        const checkedCount = group.tables.filter((t) => selected.has(t)).length;
+        const checked = checkedCount === group.tables.length;
+        return (
+          <label key={group.id} className="flex items-start gap-2.5 text-sm text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checked}
+              disabled={disabled}
+              onChange={(e) => toggleGroup(group, e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-blue-600"
+            />
+            <span>
+              <span className="font-semibold">{group.label}</span>
+              <span className="text-slate-400"> ({group.tables.length} tabel
+                {checkedCount > 0 && !checked ? `, ${checkedCount} dipilih` : ''})</span>
+              <span className="block text-xs text-slate-400">{group.description}</span>
+            </span>
+          </label>
+        );
+      })}
+      <label className="flex items-start gap-2.5 text-sm text-slate-700 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={value?.authUsers === true}
+          disabled={disabled}
+          onChange={(e) => onChange({ tables: [...selected], authUsers: e.target.checked })}
+          className="mt-0.5 h-4 w-4 accent-blue-600"
+        />
+        <span>
+          <span className="font-semibold">Akun Login</span>
+          <span className="block text-xs text-slate-400">
+            Daftar akun Supabase Auth (tanpa password; akun hasil restore wajib reset password).
+          </span>
+        </span>
+      </label>
+    </div>
+  );
+}
+
+const partsEmpty = (parts) =>
+  !(parts?.tables?.length > 0) && parts?.authUsers !== true;
+
 const BackupRestore = () => {
   const [loading, setLoading] = useState(true);
   const [configured, setConfigured] = useState(null);
@@ -54,6 +126,11 @@ const BackupRestore = () => {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [restoreResult, setRestoreResult] = useState(null);
   const [backupWarnings, setBackupWarnings] = useState([]);
+  const [settings, setSettings] = useState(null);
+  const [groups, setGroups] = useState([]);
+  const [listTab, setListTab] = useState('semua');
+  const [manualDialogOpen, setManualDialogOpen] = useState(false);
+  const [manualParts, setManualParts] = useState(null);
 
   const fetchBackups = useCallback(async () => {
     try {
@@ -65,6 +142,8 @@ const BackupRestore = () => {
       setMissing(data.missing || []);
       setBackups(data.backups || []);
       setLastAutoBackup(data.lastAutoBackup || null);
+      if (data.settings) setSettings(data.settings);
+      if (Array.isArray(data.groups)) setGroups(data.groups);
     } catch (error) {
       toast({ title: 'Gagal memuat backup', description: error.message, variant: 'destructive' });
     } finally {
@@ -74,13 +153,40 @@ const BackupRestore = () => {
 
   useEffect(() => { fetchBackups(); }, [fetchBackups]);
 
+  const openManualDialog = () => {
+    setManualParts(settings?.parts || { tables: [], authUsers: true });
+    setManualDialogOpen(true);
+  };
+
+  const handleSaveSettings = async () => {
+    if (!settings) return;
+    try {
+      setBusy('settings');
+      const res = await fetch('/api/backup', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+        body: JSON.stringify({ settings }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan pengaturan.');
+      setSettings(data.settings);
+      toast({ title: 'Pengaturan backup disimpan ✅' });
+      logActivityAsync('Ubah Pengaturan Backup', JSON.stringify(data.settings));
+    } catch (error) {
+      toast({ title: 'Gagal menyimpan pengaturan', description: error.message, variant: 'destructive' });
+    } finally {
+      setBusy('');
+    }
+  };
+
   const handleBackupNow = async () => {
+    if (partsEmpty(manualParts)) return;
     try {
       setBusy('backup');
       const res = await fetch('/api/backup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-        body: JSON.stringify({ action: 'backup' }),
+        body: JSON.stringify({ action: 'backup', parts: manualParts }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Backup gagal.');
@@ -100,6 +206,7 @@ const BackupRestore = () => {
         });
       }
       logActivityAsync('Backup Database Manual', `Backup manual dibuat: ${data.key}`);
+      setManualDialogOpen(false);
       await fetchBackups();
     } catch (error) {
       toast({ title: 'Backup gagal', description: error.message, variant: 'destructive' });
@@ -209,8 +316,8 @@ const BackupRestore = () => {
             <DatabaseBackup className="h-5 w-5 text-slate-400" /> Backup &amp; Restore Database
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Backup tersimpan di Cloudflare R2, termasuk daftar akun login (tanpa password).
-            Auto-backup harian pukul 02:00 WIB, retensi 30 hari.
+            Backup tersimpan di Cloudflare R2. Bagian yang dibackup, jadwal auto-backup,
+            retensi, dan batas jumlah file diatur di panel Pengaturan Backup di bawah.
           </p>
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-1">
             <Clock className="h-3.5 w-3.5" />
@@ -218,7 +325,7 @@ const BackupRestore = () => {
           </p>
         </div>
         <Button
-          onClick={handleBackupNow}
+          onClick={openManualDialog}
           disabled={busy !== '' || configured === false}
           className="bg-blue-600 hover:bg-blue-700 text-white rounded-2xl px-6 shadow-lg shadow-blue-100"
         >
@@ -253,6 +360,106 @@ const BackupRestore = () => {
         </div>
       )}
 
+
+      {settings && (
+        <Card className="rounded-[2rem] border-slate-100 shadow-sm overflow-hidden">
+          <CardHeader className="bg-slate-50/50">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Settings2 className="h-4 w-4 text-blue-500" /> Pengaturan Backup
+            </CardTitle>
+            <CardDescription>
+              Berlaku untuk auto-backup dan sebagai pilihan awal dialog backup manual.
+              Backup pengaman sebelum restore selalu lengkap, apa pun pengaturan ini.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-6 space-y-5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="auto-backup-switch" className="font-semibold text-slate-800">
+                  Auto backup
+                </Label>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {settings.autoEnabled
+                    ? `Aktif — berjalan harian pukul ${String(settings.autoHourWib).padStart(2, '0')}:00 WIB.`
+                    : 'Nonaktif — backup hanya manual.'}
+                </p>
+              </div>
+              <Switch
+                id="auto-backup-switch"
+                checked={settings.autoEnabled}
+                disabled={busy !== ''}
+                onCheckedChange={(checked) => setSettings({ ...settings, autoEnabled: checked })}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="auto-hour">Jam backup (WIB)</Label>
+                <Input
+                  id="auto-hour"
+                  type="number" min="0" max="23" step="1"
+                  value={settings.autoHourWib}
+                  disabled={busy !== '' || !settings.autoEnabled}
+                  onChange={(e) => setSettings({ ...settings, autoHourWib: Number(e.target.value) })}
+                  className="rounded-xl border-slate-200"
+                />
+                <p className="text-[11px] text-slate-400">0-23, mis. 2 = 02:00 WIB.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="retention-days">Retensi auto-delete (hari)</Label>
+                <Input
+                  id="retention-days"
+                  type="number" min="1" step="1"
+                  value={settings.retentionDays}
+                  disabled={busy !== ''}
+                  onChange={(e) => setSettings({ ...settings, retentionDays: Number(e.target.value) })}
+                  className="rounded-xl border-slate-200"
+                />
+                <p className="text-[11px] text-slate-400">File otomatis lebih tua dari ini dihapus.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="max-auto-files">Maksimal file otomatis</Label>
+                <Input
+                  id="max-auto-files"
+                  type="number" min="0" step="1"
+                  value={settings.maxAutoFiles}
+                  disabled={busy !== ''}
+                  onChange={(e) => setSettings({ ...settings, maxAutoFiles: Number(e.target.value) })}
+                  className="rounded-xl border-slate-200"
+                />
+                <p className="text-[11px] text-slate-400">0 = tanpa batas. Lewat batas, file paling lama dihapus.</p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="font-semibold text-slate-800">Bagian yang dibackup</Label>
+              <PartsPicker
+                groups={groups}
+                value={settings.parts}
+                disabled={busy !== ''}
+                onChange={(parts) => setSettings({ ...settings, parts })}
+              />
+              {partsEmpty(settings.parts) && (
+                <p className="text-xs text-red-600">Pilih minimal satu bagian untuk dibackup.</p>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <Button
+                onClick={handleSaveSettings}
+                disabled={busy !== '' || partsEmpty(settings.parts)}
+                className="bg-blue-600 hover:bg-blue-700 text-white rounded-2xl px-6"
+              >
+                {busy === 'settings'
+                  ? <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
+                  : <Save className="h-4 w-4 mr-2" />}
+                Simpan Pengaturan
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Card className="rounded-[2rem] border-slate-100 shadow-sm overflow-hidden">
         <CardHeader className="bg-slate-50/50">
           <CardTitle className="text-base flex items-center gap-2">
@@ -262,15 +469,32 @@ const BackupRestore = () => {
             Restore menimpa baris dengan primary key yang sama (upsert), tidak menghapus data lain.
             Sebelum restore, kondisi saat ini otomatis dibackup sebagai pengaman.
           </CardDescription>
+          <Tabs value={listTab} onValueChange={setListTab} className="pt-2">
+            <TabsList className="inline-flex w-auto p-1 bg-slate-100 rounded-2xl">
+              <TabsTrigger value="semua" className="rounded-xl px-4 data-[state=active]:bg-white data-[state=active]:shadow-sm">
+                Semua ({backups.length})
+              </TabsTrigger>
+              <TabsTrigger value="manual" className="rounded-xl px-4 data-[state=active]:bg-white data-[state=active]:shadow-sm">
+                Manual ({backups.filter((b) => b.prefix === 'manual').length})
+              </TabsTrigger>
+              <TabsTrigger value="auto" className="rounded-xl px-4 data-[state=active]:bg-white data-[state=active]:shadow-sm">
+                Otomatis ({backups.filter((b) => b.prefix === 'auto').length})
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
         </CardHeader>
         <CardContent className="p-0">
-          {backups.length === 0 ? (
+          {backups.filter((b) => listTab === 'semua' || b.prefix === listTab).length === 0 ? (
             <p className="p-8 text-center text-slate-400 text-sm italic">
-              {configured === false ? 'R2 belum terkonfigurasi.' : 'Belum ada backup. Klik "Backup Sekarang" untuk membuat yang pertama.'}
+              {configured === false
+                ? 'R2 belum terkonfigurasi.'
+                : backups.length === 0
+                  ? 'Belum ada backup. Klik "Backup Sekarang" untuk membuat yang pertama.'
+                  : 'Tidak ada backup pada tab ini.'}
             </p>
           ) : (
             <div className="divide-y divide-slate-50">
-              {backups.map((backup) => (
+              {backups.filter((b) => listTab === 'semua' || b.prefix === listTab).map((backup) => (
                 <div key={backup.key} className="flex flex-wrap items-center gap-3 p-4">
                   <div className="flex-1 min-w-[220px]">
                     <p className="text-sm font-semibold text-slate-800 break-all">{backup.key}</p>
@@ -279,6 +503,9 @@ const BackupRestore = () => {
                     </p>
                   </div>
                   <Badge variant="secondary">{PREFIX_LABEL[backup.prefix] || backup.prefix}</Badge>
+                  {scopeLabel(backup, groups) && (
+                    <Badge variant="outline">{scopeLabel(backup, groups)}</Badge>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -372,6 +599,40 @@ const BackupRestore = () => {
         </Card>
       )}
 
+
+      <AlertDialog open={manualDialogOpen} onOpenChange={(open) => { if (!open && busy !== 'backup') setManualDialogOpen(false); }}>
+        <AlertDialogContent className="max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2">
+              <HardDriveDownload className="h-5 w-5 text-blue-600" /> Backup manual — pilih bagian
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Pilihan awal mengikuti pengaturan tersimpan. Mengubah di sini hanya
+              berlaku untuk backup kali ini, pengaturan tidak ikut berubah.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <PartsPicker
+            groups={groups}
+            value={manualParts || { tables: [], authUsers: false }}
+            disabled={busy === 'backup'}
+            onChange={setManualParts}
+          />
+          {partsEmpty(manualParts) && (
+            <p className="text-xs text-red-600">Pilih minimal satu bagian untuk dibackup.</p>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy === 'backup'}>Batal</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy === 'backup' || partsEmpty(manualParts)}
+              onClick={(e) => { e.preventDefault(); handleBackupNow(); }}
+              className="bg-blue-600 hover:bg-blue-700"
+            >
+              {busy === 'backup' ? 'Membackup...' : 'Mulai Backup'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={!!restoreTarget} onOpenChange={(open) => { if (!open && busy !== 'restore') closeRestore(); }}>
         <AlertDialogContent className="max-w-lg">
           <AlertDialogHeader>
@@ -387,6 +648,13 @@ const BackupRestore = () => {
                 </p>
                 {restoreStep === 1 ? (
                   <>
+                    <p>
+                      <strong>Cakupan file ini:</strong>{' '}
+                      {scopeLabel(restoreTarget, groups)
+                        || 'tidak tercatat (backup lama) — diasumsikan lengkap; hanya bagian yang ada di file yang dipulihkan.'}
+                      {restoreTarget?.scope && !restoreTarget.scope.full &&
+                        ' Bagian yang tidak ikut backup tidak akan berubah.'}
+                    </p>
                     <p><strong>Yang akan berubah:</strong></p>
                     <ul className="list-disc ml-5 space-y-1.5">
                       <li>Data saat ini <strong>ditulis ulang per baris</strong> mengikuti isi backup tanggal tersebut. Transaksi, pengeluaran, dan perubahan lain yang terjadi <strong>setelah</strong> tanggal backup bisa tertimpa versi lamanya.</li>

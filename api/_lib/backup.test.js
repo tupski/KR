@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  authExportHint, BACKUP_TABLES, describeSupabaseKey, exportAllTables,
-  exportAuthUsers, getR2Config, isValidBackupKey,
-  listBackups, makeBackupKey, mapWithConcurrency,
+  authExportHint, BACKUP_GROUPS, BACKUP_TABLES, createBackup, cronDecision,
+  DEFAULT_BACKUP_SETTINGS, describeSupabaseKey, exportAllTables,
+  exportAuthUsers, getBackupSettings, getR2Config, groupsForParts,
+  isValidBackupKey, listBackups, makeBackupKey, mapWithConcurrency,
   parseBackupKeyDate, restoreAuthUsers, sanitizeAuthUser,
-  selectExpiredAutoBackups, signSigV4,
+  selectAutoBackupsToPrune, selectExpiredAutoBackups, signSigV4,
+  validateBackupParts, validateBackupSettings,
 } from './backup.js';
 
 describe('signSigV4', () => {
@@ -372,6 +374,155 @@ describe('ekspor paralel (perbaikan timeout 504)', () => {
     }));
     try {
       await expect(listBackups(config)).rejects.toThrow(/R2 GET timeout/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+
+describe('pengaturan backup', () => {
+  it('default = perilaku lama: on, 02:00 WIB, 30 hari, tanpa batas, lengkap', () => {
+    const { settings, error } = validateBackupSettings({});
+    expect(error).toBeUndefined();
+    expect(settings.autoEnabled).toBe(true);
+    expect(settings.autoHourWib).toBe(2);
+    expect(settings.retentionDays).toBe(30);
+    expect(settings.maxAutoFiles).toBe(0);
+    expect(settings.parts.tables).toHaveLength(BACKUP_TABLES.length);
+    expect(settings.parts.authUsers).toBe(true);
+    expect(DEFAULT_BACKUP_SETTINGS.autoHourWib).toBe(2);
+  });
+
+  it('menolak jam/retensi/maks file di luar batas dan tipe salah', () => {
+    expect(validateBackupSettings({ autoHourWib: 24 }).error).toContain('0-23');
+    expect(validateBackupSettings({ autoHourWib: -1 }).error).toContain('0-23');
+    expect(validateBackupSettings({ autoHourWib: 2.5 }).error).toContain('0-23');
+    expect(validateBackupSettings({ retentionDays: 0 }).error).toContain('Retensi');
+    expect(validateBackupSettings({ maxAutoFiles: -1 }).error).toContain('Maksimal file');
+    expect(validateBackupSettings({ autoEnabled: 'ya' }).error).toContain('Switch');
+    expect(validateBackupSettings(null).error).toBeTruthy();
+  });
+
+  it('bagian: tabel dikenal, tanpa duplikat, minimal satu bagian', () => {
+    expect(validateBackupParts({ tables: ['transactions', 'transactions'], authUsers: false }).parts)
+      .toEqual({ tables: ['transactions'], authUsers: false });
+    expect(validateBackupParts({ tables: ['tabel_ngawur'], authUsers: true }).error)
+      .toContain('tidak dikenal');
+    expect(validateBackupParts({ tables: [], authUsers: false }).error)
+      .toContain('minimal satu');
+    expect(validateBackupParts({ tables: [], authUsers: true }).parts)
+      .toEqual({ tables: [], authUsers: true });
+  });
+
+  it('setiap tabel masuk tepat satu kelompok', () => {
+    const grouped = BACKUP_GROUPS.flatMap((g) => g.tables);
+    expect(new Set(grouped).size).toBe(BACKUP_TABLES.length);
+    expect([...grouped].sort()).toEqual(BACKUP_TABLES.map((t) => t.name).sort());
+    const scope = groupsForParts({ tables: ['lokasi_apartemen', 'nomor_kamar'], authUsers: true });
+    expect(scope.groups).toEqual(['kamar-apartemen']);
+    expect(scope.partial).toBe(false);
+    expect(groupsForParts({ tables: ['transactions'], authUsers: false }).partial).toBe(true);
+  });
+
+  it('getBackupSettings: belum ada / rusak -> default, tersimpan valid -> dipakai', async () => {
+    const client = (value, error = null) => ({
+      from: () => ({
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: value ? { value } : null, error }) }),
+        }),
+      }),
+    });
+    expect((await getBackupSettings(client(null))).autoHourWib).toBe(2);
+    expect((await getBackupSettings(client({ autoHourWib: 99 }))).autoHourWib).toBe(2);
+    const saved = await getBackupSettings(client({
+      autoEnabled: false, autoHourWib: 5, retentionDays: 7, maxAutoFiles: 3,
+      parts: { tables: ['transactions'], authUsers: false },
+    }));
+    expect(saved).toMatchObject({ autoEnabled: false, autoHourWib: 5, retentionDays: 7, maxAutoFiles: 3 });
+    expect(saved.parts.tables).toEqual(['transactions']);
+  });
+});
+
+describe('keputusan cron auto backup', () => {
+  const settings = { ...DEFAULT_BACKUP_SETTINGS, autoHourWib: 2 };
+  // 19:00 UTC = 02:00 WIB hari berikutnya.
+  const at2Wib = new Date('2026-12-28T19:00:00Z');
+
+  it('jalan saat on + jam cocok + belum ada backup hari ini', () => {
+    expect(cronDecision(settings, at2Wib, []).run).toBe(true);
+    expect(cronDecision(settings, at2Wib, ['manual/kr-backup-20261228-190000Z.json.gz']).run).toBe(true);
+    // Backup auto kemarin (WIB) tidak menghalangi hari ini.
+    expect(cronDecision(settings, at2Wib, ['auto/kr-backup-20261227-190000Z.json.gz']).run).toBe(true);
+  });
+
+  it('lewati saat off atau jam tidak cocok', () => {
+    expect(cronDecision({ ...settings, autoEnabled: false }, at2Wib, []).run).toBe(false);
+    expect(cronDecision(settings, new Date('2026-12-28T20:00:00Z'), []).run).toBe(false); // 03:00 WIB
+    expect(cronDecision({ ...settings, autoHourWib: 23 }, new Date('2026-12-28T16:00:00Z'), []).run).toBe(true);
+  });
+
+  it('anti-dobel: backup auto tanggal WIB sama -> lewati', () => {
+    // 18:30 UTC 28 Des = 01:30 WIB 29 Des, tanggal WIB sama dengan 02:00 WIB 29 Des.
+    const existing = ['auto/kr-backup-20261228-183000Z.json.gz'];
+    const decision = cronDecision(settings, at2Wib, existing);
+    expect(decision.run).toBe(false);
+    expect(decision.reason).toContain('sudah ada');
+  });
+});
+
+describe('retensi gabungan hari + jumlah file', () => {
+  const now = new Date('2026-12-28T19:00:00Z');
+  const auto = (d) => `auto/kr-backup-202612${d}-190000Z.json.gz`;
+
+  it('maks file menghapus paling lama sampai pas, manual tidak disentuh', () => {
+    const keys = [auto('20'), auto('21'), auto('22'), auto('23'), auto('24'),
+      'manual/kr-backup-20260101-190000Z.json.gz',
+      'pre-restore/kr-backup-20260101-190000Z.json.gz'];
+    expect(selectAutoBackupsToPrune(keys, now, { retentionDays: 30, maxAutoFiles: 3 }))
+      .toEqual([auto('20'), auto('21')]);
+    expect(selectAutoBackupsToPrune(keys, now, { retentionDays: 30, maxAutoFiles: 0 })).toEqual([]);
+    expect(selectAutoBackupsToPrune(keys, now, { retentionDays: 30, maxAutoFiles: 99 })).toEqual([]);
+  });
+
+  it('gabungan: yang kedaluwarsa hari tidak dihitung ulang untuk batas jumlah', () => {
+    const keys = ['auto/kr-backup-20261101-190000Z.json.gz', auto('20'), auto('21'), auto('22')];
+    // 1 kedaluwarsa (>30 hari) + sisa 3 file, maks 2 -> tambah 1 paling lama.
+    expect(selectAutoBackupsToPrune(keys, now, { retentionDays: 30, maxAutoFiles: 2 }))
+      .toEqual(['auto/kr-backup-20261101-190000Z.json.gz', auto('20')]);
+  });
+});
+
+describe('backup parsial', () => {
+  it('hanya tabel terpilih yang diekspor, akun login dilewati, sidecar ditulis', async () => {
+    const queried = [];
+    const supabase = {
+      from: (name) => ({
+        select: (_cols, opts) => {
+          queried.push(name);
+          if (opts?.head) return Promise.resolve({ count: 1, error: null });
+          return { order: () => ({ range: async () => ({ data: [{ id: 1 }], error: null }) }) };
+        },
+      }),
+      auth: { admin: { listUsers: vi.fn(async () => ({ data: { users: [] }, error: null })) } },
+    };
+    const puts = [];
+    vi.stubGlobal('fetch', async (url, opts) => {
+      puts.push({ url: String(url), method: opts.method });
+      return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) };
+    });
+    try {
+      const config = { accountId: 'acc', accessKeyId: 'ak', secretAccessKey: 'sk', bucket: 'b' };
+      const result = await createBackup(supabase, config, 'manual', {
+        parts: { tables: ['transactions'], authUsers: false },
+      });
+      expect(new Set(queried)).toEqual(new Set(['transactions']));
+      expect(supabase.auth.admin.listUsers).not.toHaveBeenCalled();
+      expect(result.parts.tables).toEqual(['transactions']);
+      expect(result.parts.full).toBe(false);
+      expect(result.authUserCount).toBe(0);
+      expect(puts).toHaveLength(2); // file backup + sidecar meta
+      expect(puts[1].url).toContain('.meta.json');
     } finally {
       vi.unstubAllGlobals();
     }
