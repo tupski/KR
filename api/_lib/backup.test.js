@@ -1,10 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import {
   authExportHint, BACKUP_GROUPS, BACKUP_TABLES, createBackup, cronDecision,
-  DEFAULT_BACKUP_SETTINGS, describeSupabaseKey, exportAllTables,
-  exportAuthUsers, getBackupSettings, getR2Config, groupsForParts,
+  decodeBackupFile, DEFAULT_BACKUP_SETTINGS, describeSupabaseKey,
+  encodeBackupPayload, exportAllTables, exportAuthUsers,
+  getBackupEncryptionStatus, getBackupSettings, getR2Config, groupsForParts,
   isValidBackupKey, listBackups, makeBackupKey, mapWithConcurrency,
-  parseBackupKeyDate, restoreAuthUsers, sanitizeAuthUser,
+  parseBackupEncryptionKey, parseBackupKeyDate, restoreAuthUsers,
+  restoreBackup, sanitizeAuthUser, sanitizeRestoreRows,
   selectAutoBackupsToPrune, selectExpiredAutoBackups, signSigV4,
   validateBackupParts, validateBackupSettings,
 } from './backup.js';
@@ -515,6 +519,7 @@ describe('backup parsial', () => {
       const config = { accountId: 'acc', accessKeyId: 'ak', secretAccessKey: 'sk', bucket: 'b' };
       const result = await createBackup(supabase, config, 'manual', {
         parts: { tables: ['transactions'], authUsers: false },
+        encryptionKey: crypto.randomBytes(32),
       });
       expect(new Set(queried)).toEqual(new Set(['transactions']));
       expect(supabase.auth.admin.listUsers).not.toHaveBeenCalled();
@@ -526,5 +531,157 @@ describe('backup parsial', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('enkripsi & integritas backup v2', () => {
+  const key = crypto.randomBytes(32);
+  const payload = {
+    format: 'kr-backup-v1', createdAt: '2026-12-29T00:00:00.000Z', prefix: 'manual',
+    tables: { transactions: [{ id: 1, customer_name: 'Uji' }], user_roles: [{ id: 9, role: 'super_admin' }] },
+    auth_users: [],
+  };
+
+  it('roundtrip: encode -> decode mengembalikan payload, ditandai terenkripsi', () => {
+    const file = encodeBackupPayload(payload, key);
+    // Ciphertext tidak memuat plaintext yang bisa dibaca.
+    expect(file.toString('utf8')).not.toContain('customer_name');
+    const decoded = decodeBackupFile(file, key);
+    expect(decoded.encrypted).toBe(true);
+    expect(decoded.legacy).toBe(false);
+    expect(decoded.payload.tables.transactions).toEqual(payload.tables.transactions);
+  });
+
+  it('tamper ciphertext/HMAC ditolak', () => {
+    const envelope = JSON.parse(zlib.gunzipSync(encodeBackupPayload(payload, key)).toString('utf8'));
+    const tamperedCt = { ...envelope, ciphertext: Buffer.from('x'.repeat(64)).toString('base64') };
+    expect(() => decodeBackupFile(
+      zlib.gzipSync(Buffer.from(JSON.stringify(tamperedCt))), key,
+    )).toThrow(/integritas.*GAGAL/i);
+    const tamperedMac = { ...envelope, hmac: Buffer.alloc(32, 1).toString('base64') };
+    expect(() => decodeBackupFile(
+      zlib.gzipSync(Buffer.from(JSON.stringify(tamperedMac))), key,
+    )).toThrow(/integritas.*GAGAL/i);
+  });
+
+  it('kunci salah ditolak; kunci env tidak valid fail-closed', () => {
+    const file = encodeBackupPayload(payload, key);
+    expect(() => decodeBackupFile(file, crypto.randomBytes(32))).toThrow(/GAGAL/);
+    expect(parseBackupEncryptionKey('bukan-kunci')).toBeNull();
+    expect(parseBackupEncryptionKey(key.toString('base64'))).toHaveLength(32);
+    expect(parseBackupEncryptionKey(key.toString('hex'))).toHaveLength(32);
+    expect(getBackupEncryptionStatus({})).toEqual({
+      configured: false, valid: false, missing: ['BACKUP_ENCRYPTION_KEY'],
+    });
+    expect(() => encodeBackupPayload(payload, 'pendek')).toThrow(/BACKUP_ENCRYPTION_KEY/);
+  });
+
+  it('legacy plaintext terbaca dan ditandai legacy tidak terenkripsi', () => {
+    const legacyFile = zlib.gzipSync(Buffer.from(JSON.stringify(payload)));
+    const decoded = decodeBackupFile(legacyFile, key);
+    expect(decoded.legacy).toBe(true);
+    expect(decoded.encrypted).toBe(false);
+    expect(decoded.payload.tables.transactions).toHaveLength(1);
+  });
+
+  it('batas ukuran file restore diterapkan', () => {
+    expect(() => decodeBackupFile(Buffer.alloc(65 * 1024 * 1024), key))
+      .toThrow(/batas ukuran/);
+  });
+
+  it('allowlist kolom: kunci aneh dibuang, baris tanpa PK ditolak', () => {
+    const { rows, rejected } = sanitizeRestoreRows([
+      { id: 1, nama: 'a', 'id;drop': 2, 'Nama Kolom': 3 },
+      { nama: 'tanpa pk' },
+      'bukan objek',
+    ], 'id');
+    expect(rows).toEqual([{ id: 1, nama: 'a' }]);
+    expect(rejected).toBe(2);
+  });
+
+  // Mock R2 + Supabase untuk restore end-to-end di level lib.
+  function restoreHarness(fileBuffer) {
+    const upserts = [];
+    const supabase = {
+      from: (name) => ({
+        select: (_cols, opts) => (opts?.head
+          ? Promise.resolve({ count: 0, error: null })
+          : { order: () => ({ range: async () => ({ data: [], error: null }) }) }),
+        upsert: async (rows) => { upserts.push({ name, rows }); return { error: null }; },
+      }),
+      auth: {
+        admin: {
+          listUsers: vi.fn(async () => ({ data: { users: [] }, error: null })),
+          createUser: vi.fn(async () => ({ data: {}, error: null })),
+        },
+      },
+    };
+    vi.stubGlobal('fetch', async (_url, opts) => ({
+      ok: true, status: 200,
+      text: async () => '',
+      arrayBuffer: async () => fileBuffer.buffer.slice(
+        fileBuffer.byteOffset, fileBuffer.byteOffset + fileBuffer.byteLength,
+      ),
+      method: opts?.method,
+    }));
+    return { supabase, upserts };
+  }
+  const r2 = { accountId: 'acc', accessKeyId: 'ak', secretAccessKey: 'sk', bucket: 'b' };
+  const restoreKey = 'manual/kr-backup-20261229-000000Z.json.gz';
+
+  it('restore file ditamper/kunci salah gagal SEBELUM upsert & akun dibuat', async () => {
+    const file = encodeBackupPayload(payload, key);
+    const { supabase, upserts } = restoreHarness(file);
+    try {
+      await expect(restoreBackup(supabase, r2, restoreKey, {
+        encryptionKey: crypto.randomBytes(32),
+      })).rejects.toThrow(/GAGAL/);
+      expect(upserts).toEqual([]);
+      expect(supabase.auth.admin.createUser).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('restore legacy: tabel biasa jalan, user_roles & akun login dilewati + ditandai', async () => {
+    const legacyPayload = {
+      ...payload,
+      auth_users: [{ id: 'u1', email: 'sisipan@example.com' }],
+    };
+    const file = zlib.gzipSync(Buffer.from(JSON.stringify(legacyPayload)));
+    const { supabase, upserts } = restoreHarness(file);
+    try {
+      const result = await restoreBackup(supabase, r2, restoreKey, { encryptionKey: key });
+      expect(result.legacy).toBe(true);
+      expect(result.encrypted).toBe(false);
+      expect(result.warnings.join(' ')).toMatch(/LEGACY tidak terenkripsi/);
+      expect(result.authUsers.skipped).toMatch(/legacy/);
+      expect(supabase.auth.admin.createUser).not.toHaveBeenCalled();
+      const upsertedTables = upserts.map((u) => u.name);
+      expect(upsertedTables).toContain('transactions');
+      expect(upsertedTables).not.toContain('user_roles');
+      const rolesResult = result.results.find((r) => r.table === 'user_roles');
+      expect(rolesResult.skipped).toMatch(/identitas/);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('restore v2 terverifikasi: user_roles boleh direstore', async () => {
+    const file = encodeBackupPayload(payload, key);
+    const { supabase, upserts } = restoreHarness(file);
+    try {
+      const result = await restoreBackup(supabase, r2, restoreKey, { encryptionKey: key });
+      expect(result.encrypted).toBe(true);
+      expect(result.legacy).toBe(false);
+      expect(upserts.map((u) => u.name)).toContain('user_roles');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('createBackup tanpa kunci valid gagal sebelum ekspor/upload (fail-closed)', async () => {
+    const queried = [];
+    const supabase = { from: (name) => { queried.push(name); return {}; } };
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('tidak boleh upload'); }));
+    try {
+      await expect(createBackup(supabase, r2, 'manual', { encryptionKey: '' }))
+        .rejects.toThrow(/BACKUP_ENCRYPTION_KEY/);
+      expect(queried).toEqual([]);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

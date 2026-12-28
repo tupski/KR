@@ -69,9 +69,23 @@ Untuk project baru, tinjau dan terapkan schema dasar serta migrasi yang relevan 
 
 Menu **Pengaturan → Backup & Restore** (khusus Super Admin) untuk backup dan
 restore database ke Cloudflare R2. Env yang dibutuhkan: `R2_ACCOUNT_ID`,
-`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, dan `CRON_SECRET`
-(server-only, lihat tabel env di atas). Bila env R2 belum terpasang, menu
-menampilkan status "belum terkonfigurasi".
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `CRON_SECRET`, dan
+`BACKUP_ENCRYPTION_KEY` (server-only, lihat tabel env di atas). Bila env R2
+belum terpasang, menu menampilkan status "belum terkonfigurasi".
+
+- **Enkripsi backup (format `kr-backup-v2`)**: backup baru dienkripsi
+  AES-256-GCM + HMAC-SHA256 sisi aplikasi sebelum upload ke R2, memakai
+  `BACKUP_ENCRYPTION_KEY` (32 byte base64/hex, mis. `openssl rand -base64 32`).
+  **Set env ini di Vercel Production + Preview SEBELUM merge/deploy** dan
+  simpan salinannya di password manager: kunci hilang/berubah = backup v2
+  tidak bisa direstore. Tanpa kunci valid, backup baru **gagal**
+  (fail-closed, tidak ada plaintext baru) dan menu menampilkan peringatan.
+  Restore memverifikasi HMAC + dekripsi sebelum data diubah; file ditamper
+  atau kunci salah ditolak. Backup lama `kr-backup-v1` (plaintext) tetap
+  bisa direstore tapi ditandai **legacy tidak terenkripsi** di daftar, dan
+  bagian identitasnya (akun login, `user_roles`, `user_permissions`)
+  dilewati karena tidak bertanda tangan. File backup lama di R2 tidak
+  diubah/dienkripsi ulang otomatis.
 
 - **Pengaturan Backup** di menu yang sama: switch auto backup on/off, jam
   backup (WIB), retensi auto-delete (hari), maksimal jumlah file otomatis
@@ -107,9 +121,10 @@ menampilkan status "belum terkonfigurasi".
   ini ke `pre-restore/` terlebih dahulu, membuat ulang akun login yang belum
   ada dengan id yang sama (password sementara acak yang tidak ditampilkan;
   akun tersebut wajib reset password; akun yang sudah ada tidak diubah),
-  lalu upsert per primary key tanpa truncate/delete massal. Hasil akun login
-  dan per tabel ditampilkan setelah restore. Backup lama tanpa data akun
-  login tetap bisa direstore.
+  lalu upsert per primary key tanpa truncate/delete massal (kolom
+  di-allowlist, baris tanpa primary key ditolak, batas ukuran file/isi
+  diterapkan). Hasil akun login dan per tabel ditampilkan setelah restore.
+  Backup lama tanpa data akun login tetap bisa direstore.
 - Batasan: backup berupa JSON tabel `public` + daftar akun login, bukan
   `pg_dump` — skema, RLS, RPC, password akun login, dan file storage/Blob
   tidak ikut.
