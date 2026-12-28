@@ -19,6 +19,7 @@ import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { calcEndAt, getActiveTransaction, formatTimeWIB, capitalizeWords } from '@/lib/roomUtils';
+import { fetchAllPages, getRoomReportRange } from '@/lib/roomReport';
 
 const INITIAL_VISIBLE_ROOMS = 8;
 const REPORT_PAGE_SIZE = 10;
@@ -456,40 +457,42 @@ const KetersediaanKamar = () => {
 
   const loadRoomReport = useCallback(async () => {
     setReportLoading(true);
-    let fromDate;
-    let toDate;
+    // Batas eksplisit Asia/Jakarta. Sebelumnya tanggal awal pengeluaran
+    // dihitung dari toISOString().slice(0, 10) (UTC) sehingga di WIB
+    // mundur 1 hari dan pengeluaran hari sebelumnya ikut masuk.
+    const { fromIso, toIso, fromDateOnly, toDateOnly } = getRoomReportRange({
+      filterType: reportFilterType,
+      month: reportMonth,
+      startDate: reportStartDate,
+      endDate: reportEndDate,
+    });
 
-    if (reportFilterType === 'bulan') {
-      const [year, month] = (reportMonth || '').split('-').map(Number);
-      fromDate = new Date(year || new Date().getFullYear(), (month || 1) - 1, 1, 0, 0, 0, 0);
-      toDate = new Date(fromDate.getFullYear(), fromDate.getMonth() + 1, 1, 0, 0, 0, 0);
-    } else {
-      fromDate = new Date(`${reportStartDate}T00:00:00`);
-      toDate = new Date(new Date(`${reportEndDate}T23:59:59`).getTime() + 1000);
-    }
-
-    const fromIso = fromDate.toISOString();
-    const toIso = toDate.toISOString();
-
-    const fromDateOnly = fromDate.toISOString().slice(0, 10);
-    const toDateOnly = new Date(toDate.getTime() - 1).toISOString().slice(0, 10);
+    // Ambil per halaman sampai habis (order id stabil). Sebelumnya query
+    // tanpa pagination kepotong diam-diam di ±1.000 baris, sehingga total
+    // rentang panjang/Per Bulan jauh lebih kecil dari jumlah harian.
     const [{ data: allRooms, error: roomsError }, { data: transactions, error: transError }, { data: expenses, error: expenseError }, { data: unitBills, error: unitBillError }, { data: assignments }] = await Promise.all([
       supabase.from('nomor_kamar').select('*').order('lokasi').order('name'),
-      supabase
+      fetchAllPages((offset, end) => supabase
         .from('transactions')
         .select('id, apartment_location, room_number, customer_name, checkin_at, created_at, cash_amount, transfer_amount')
-        .or(`and(checkin_at.gte.${fromIso},checkin_at.lt.${toIso}),and(checkin_at.is.null,created_at.gte.${fromIso},created_at.lt.${toIso})`),
-      supabase
+        .or(`and(checkin_at.gte.${fromIso},checkin_at.lt.${toIso}),and(checkin_at.is.null,created_at.gte.${fromIso},created_at.lt.${toIso})`)
+        .order('id', { ascending: true })
+        .range(offset, end)),
+      fetchAllPages((offset, end) => supabase
         .from('pengeluaran')
         .select('id, apartment_location, room_number, nama_pengeluaran, jumlah, tanggal, keterangan, category')
         .gte('tanggal', fromDateOnly)
-        .lte('tanggal', toDateOnly),
-      supabase
+        .lte('tanggal', toDateOnly)
+        .order('id', { ascending: true })
+        .range(offset, end)),
+      fetchAllPages((offset, end) => supabase
         .from('tagihan_bulanan')
         .select('id, apartment_location, room_number, amount, paid_at, status')
         .eq('status', 'paid')
         .gte('paid_at', fromIso)
-        .lt('paid_at', toIso),
+        .lt('paid_at', toIso)
+        .order('id', { ascending: true })
+        .range(offset, end)),
       supabase.from('user_location_assignments').select('location_name').eq('user_id', user?.id),
     ]);
 
