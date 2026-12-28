@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/customSupabaseClient';
 import { logActivityAsync } from '@/lib/activityLog';
+import { shouldPromptLogoutAfterPasswordSave, revokeUserSessions, setUserPasswordAsAdmin } from '@/lib/sessionRevoke';
 import {
   Users, UserPlus, Search, Edit2, Trash2, Shield, User,
   Phone, Mail, Check, X, MoreVertical, ChevronDown, Filter,
@@ -45,6 +46,7 @@ const UserManagementModern = () => {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [logoutAfterPasswordUser, setLogoutAfterPasswordUser] = useState(null);
   const [isAssignmentOpen, setIsAssignmentOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -141,7 +143,16 @@ const UserManagementModern = () => {
           p_role: normalizeRole(formData.role),
         });
         if (error) throw error;
+        // Password baru benar-benar disimpan (sebelumnya field ini tidak
+        // pernah dikirim, password lama tetap berlaku diam-diam).
+        const passwordChanged = Boolean(formData.password);
+        if (passwordChanged) {
+          await setUserPasswordAsAdmin(supabase, selectedUser.id, formData.password);
+        }
         toast({ title: "User berhasil diperbarui ✅" });
+        if (shouldPromptLogoutAfterPasswordSave({ isEdit: true, passwordChanged, saveSucceeded: true })) {
+          setLogoutAfterPasswordUser({ id: selectedUser.id, full_name: formData.full_name, email: selectedUser.email });
+        }
         logActivityAsync('Ubah User', `${formData.full_name} (${selectedUser.email}) role: ${selectedUser.role} → ${normalizeRole(formData.role)}`,
           { target_user_id: selectedUser.id, before: { full_name: selectedUser.full_name, role: selectedUser.role }, after: { full_name: formData.full_name, role: normalizeRole(formData.role) } });
       } else {
@@ -203,15 +214,33 @@ const UserManagementModern = () => {
     if (!selectedUser) return;
     try {
       setIsSubmitting(true);
-      const { error } = await supabase.rpc('admin_sign_out_user', {
-        p_target_user_id: selectedUser.id
-      });
-      if (error) throw error;
-      toast({ title: `Semua perangkat ${selectedUser.full_name} berhasil logout` });
+      await revokeUserSessions(supabase, selectedUser.id);
+      toast({ title: `Sesi ${selectedUser.full_name} dicabut`, description: 'Perangkatnya keluar dalam ±30 detik saat aplikasi mengecek sesi, atau saat token diperbarui.' });
       logActivityAsync('Logout Semua Perangkat User', `${selectedUser.full_name} (${selectedUser.email})`,
         { target_user_id: selectedUser.id });
       setIsSigningOut(false);
       setSelectedUser(null);
+    } catch (error) {
+      toast({ title: "Gagal logout perangkat", description: error.message, variant: "destructive" });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleLogoutAfterPassword = async (logout) => {
+    const target = logoutAfterPasswordUser;
+    setLogoutAfterPasswordUser(null);
+    if (!target) return;
+    if (!logout) {
+      toast({ title: 'Sesi lama tetap jalan', description: `${target.full_name} tetap login dengan sesi yang ada; password baru berlaku untuk login berikutnya.` });
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      await revokeUserSessions(supabase, target.id);
+      toast({ title: `Sesi ${target.full_name} dicabut`, description: 'Semua perangkat dengan password lama keluar dalam ±30 detik saat aplikasi mengecek sesi.' });
+      logActivityAsync('Logout Semua Perangkat User', `${target.full_name} (${target.email}) setelah ganti password`,
+        { target_user_id: target.id });
     } catch (error) {
       toast({ title: "Gagal logout perangkat", description: error.message, variant: "destructive" });
     } finally {
@@ -496,6 +525,26 @@ const UserManagementModern = () => {
             <AlertDialogCancel disabled={isSubmitting}>Batal</AlertDialogCancel>
             <AlertDialogAction onClick={handleSignOutUser} disabled={isSubmitting} className="bg-amber-600 hover:bg-amber-700 text-white">
               {isSubmitting ? 'Logging out...' : 'Ya, Logout'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Pilihan logout setelah super admin mengganti password user */}
+      <AlertDialog open={!!logoutAfterPasswordUser} onOpenChange={(open) => { if (!open) handleLogoutAfterPassword(false); }}>
+        <AlertDialogContent className="bg-white rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Logout semua sesi dengan password lama?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Password <strong>{logoutAfterPasswordUser?.full_name}</strong> sudah diganti.
+              Logout semua perangkat yang masih login dengan password lama?
+              Jika tidak, sesi yang ada tetap jalan dan password baru hanya berlaku untuk login berikutnya.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isSubmitting} onClick={() => handleLogoutAfterPassword(false)}>Tidak, biarkan login</AlertDialogCancel>
+            <AlertDialogAction disabled={isSubmitting} onClick={() => handleLogoutAfterPassword(true)} className="bg-amber-600 hover:bg-amber-700 text-white">
+              Ya, logout semua
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

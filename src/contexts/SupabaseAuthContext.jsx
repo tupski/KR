@@ -4,6 +4,7 @@ import { supabase } from '@/lib/customSupabaseClient';
 import { toast } from '@/components/ui/use-toast';
 import { logActivity, logActivityAsync } from '@/lib/activityLog';
 import { DEVICE_ID_KEY, DEVICE_NAME_KEY } from '@/lib/deviceIdentity';
+import { checkCurrentSessionActive } from '@/lib/sessionRevoke';
 
 const AuthContext = createContext(undefined);
 
@@ -194,6 +195,40 @@ export const AuthProvider = ({ children }) => {
 
     return () => supabase.removeChannel(roleChannel);
   }, [user?.id, checkUserRole]);
+
+  // ── Cek sesi dicabut server (logout semua perangkat) ─────────────────
+  // JWT lama tetap valid sampai expiry, jadi tanpa cek ini perangkat yang
+  // di-logout super admin terlihat tetap masuk sampai refresh gagal.
+  // Polling 30 detik + saat tab kembali fokus; error/migrasi belum jalan
+  // dianggap aktif (tidak ada logout palsu).
+  const revokedHandledRef = useRef(false);
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) { revokedHandledRef.current = false; return; }
+    let cancelled = false;
+    const check = async () => {
+      if (cancelled || revokedHandledRef.current) return;
+      const active = await checkCurrentSessionActive(supabase);
+      if (cancelled || active || revokedHandledRef.current) return;
+      revokedHandledRef.current = true;
+      toast({
+        title: 'Sesi Anda telah diakhiri',
+        description: 'Akun ini di-logout dari semua perangkat. Silakan login ulang.',
+        variant: 'destructive',
+      });
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    };
+    const interval = setInterval(check, 30000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', check);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', check);
+    };
+  }, [user?.id]);
 
   // ── Sesi Blob (C-2): tukar JWT dengan cookie HttpOnly untuk <img src> ─────
   // /api/blob memvalidasi token di setiap request; cookie kadaluarsa aman.

@@ -21,6 +21,7 @@ import { isPushSupported, registerPushSubscription, saveSubscriptionToSupabase }
 import { NOTIFICATIONS_ENABLED } from '@/config/featureFlags';
 import { resolveStorageUrl } from '@/lib/storageUrl';
 import { getDeviceName, setDeviceName } from '@/lib/deviceIdentity';
+import { shouldLogoutAllAfterOwnPasswordChange } from '@/lib/sessionRevoke';
 
 const DEFAULT_AVATAR = '/logo-kr-transparent-square.png';
 
@@ -203,6 +204,20 @@ export default function AccountSettings({ open, onOpenChange }) {
       if (signErr) throw signErr;
       const { error } = await supabase.auth.updateUser({ password: newPassword });
       if (error) throw error;
+      if (shouldLogoutAllAfterOwnPasswordChange(userRole)) {
+        // Super admin ganti password sendiri: cabut SEMUA sesi akun ini,
+        // termasuk perangkat ini, lalu keluar ke halaman login.
+        const { error: revokeErr } = await supabase.rpc('sign_out_own_devices');
+        if (revokeErr) throw revokeErr;
+        toast({
+          title: 'Password diganti — semua sesi Super Admin di-logout',
+          description: 'Termasuk perangkat ini. Silakan login ulang dengan password baru.',
+        });
+        setOldPassword(''); setNewPassword(''); setConfirmPassword('');
+        onOpenChange?.(false);
+        await supabase.auth.signOut({ scope: 'local' });
+        return;
+      }
       toast({ title: 'Password berhasil diganti' });
       setOldPassword('');
       setNewPassword('');
@@ -219,8 +234,10 @@ export default function AccountSettings({ open, onOpenChange }) {
     try {
       const { error } = await supabase.rpc('sign_out_own_devices');
       if (error) throw error;
-      toast({ title: 'Semua perangkat telah logout' });
+      toast({ title: 'Semua perangkat telah logout', description: 'Termasuk perangkat ini. Silakan login ulang.' });
       setSignOutDialogOpen(false);
+      onOpenChange?.(false);
+      await supabase.auth.signOut({ scope: 'local' });
     } catch (e) {
       toast({ title: 'Gagal logout perangkat', description: e?.message || 'Coba lagi.', variant: 'destructive' });
     } finally {
@@ -406,6 +423,11 @@ export default function AccountSettings({ open, onOpenChange }) {
                 className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm outline-none focus:border-slate-500"
               />
             </div>
+            {userRole === 'super_admin' && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Mengganti password akan me-logout <strong>semua sesi Super Admin</strong>, termasuk perangkat ini. Anda harus login ulang dengan password baru.
+              </p>
+            )}
             <Button type="button" variant="outline" onClick={handleChangePassword} disabled={loading}>
               Ganti Password
             </Button>
