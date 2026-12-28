@@ -68,6 +68,51 @@ function logStage(message) {
   console.log(`[backup] ${message}`);
 }
 
+function logWarning(message) {
+  console.error(`[backup] PERINGATAN: ${message}`);
+}
+
+// Kenali jenis key Supabase TANPA menampilkan nilainya. Auth Admin API
+// (listUsers/createUser) hanya menerima legacy service_role JWT
+// (payload role=service_role). Key baru sb_secret_ bisa membaca tabel
+// lewat PostgREST tapi ditolak sebagian versi GoTrue untuk endpoint
+// admin, dan sb_publishable_/anon pasti ditolak. Diagnosis 28 Des 2026:
+// backup tabel sukses 111 ribu baris tapi 0 akun login — pola khas key
+// yang bukan legacy service_role.
+export function describeSupabaseKey(key) {
+  if (!key || typeof key !== 'string') return 'missing';
+  if (key.startsWith('sb_publishable_')) return 'sb_publishable';
+  if (key.startsWith('sb_secret_')) return 'sb_secret';
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      if (payload.role === 'service_role') return 'service_role_jwt';
+      if (payload.role === 'anon') return 'anon_jwt';
+      return 'jwt_lain';
+    } catch {
+      return 'tidak_dikenal';
+    }
+  }
+  return 'tidak_dikenal';
+}
+
+export function authExportHint(errorMessage, keyKind) {
+  const msg = String(errorMessage || '');
+  if (keyKind && keyKind !== 'service_role_jwt') {
+    return `SUPABASE_SERVICE_ROLE_KEY terdeteksi jenis "${keyKind}", bukan legacy ` +
+      'service_role JWT. Auth Admin API Supabase hanya menerima service_role JWT ' +
+      '(Dashboard Supabase → Settings → API → service_role). Ganti env di Vercel ' +
+      'lalu redeploy.';
+  }
+  if (/not allowed|unauthorized|invalid.*jwt|jwt.*invalid|403/i.test(msg)) {
+    return 'Ditolak Auth Admin API. Periksa SUPABASE_SERVICE_ROLE_KEY di Vercel: ' +
+      'harus legacy service_role JWT (Dashboard Supabase → Settings → API → ' +
+      'service_role), bukan anon/publishable/sb_secret_.';
+  }
+  return null;
+}
+
 // Jalankan worker atas items dengan maksimal `limit` bersamaan.
 // Hasil dikembalikan sesuai urutan items, bukan urutan selesai.
 export async function mapWithConcurrency(items, limit, worker) {
@@ -389,13 +434,27 @@ async function listAllAuthUsers(supabase) {
 }
 
 // Gagal membaca auth users tidak menggagalkan backup tabel, tapi wajib
-// muncul sebagai warning supaya tidak dianggap ikut ter-backup.
-export async function exportAuthUsers(supabase) {
+// ter-log di server DAN muncul sebagai warning di response/UI supaya
+// tidak diam-diam dianggap ikut ter-backup (kejadian 28 Des 2026:
+// backup sukses tapi 0 akun login tanpa peringatan terlihat).
+export async function exportAuthUsers(supabase, { keyKind = null } = {}) {
   try {
     const users = await listAllAuthUsers(supabase);
-    return { users: users.map(sanitizeAuthUser).filter(Boolean), warning: null };
+    const clean = users.map(sanitizeAuthUser).filter(Boolean);
+    if (clean.length === 0) {
+      const hint = authExportHint('daftar akun kosong', keyKind);
+      const error = 'Auth Admin API mengembalikan 0 akun login.' +
+        (hint ? ` ${hint}` : '');
+      logWarning(`ekspor akun login kosong: ${error}`);
+      return { users: [], warning: { table: 'auth_users', error } };
+    }
+    logStage(`ekspor akun login selesai: ${clean.length} akun`);
+    return { users: clean, warning: null };
   } catch (e) {
-    return { users: [], warning: { table: 'auth_users', error: e.message } };
+    const hint = authExportHint(e.message, keyKind);
+    const error = hint ? `${e.message} — ${hint}` : e.message;
+    logWarning(`ekspor akun login GAGAL, backup tanpa akun login: ${error}`);
+    return { users: [], warning: { table: 'auth_users', error } };
   }
 }
 
@@ -486,15 +545,22 @@ export async function restoreAuthUsers(supabase, backupUsers) {
   return result;
 }
 
-export async function createBackup(supabase, config, prefix) {
+export async function createBackup(supabase, config, prefix, { keyKind = null } = {}) {
   const startedAt = Date.now();
-  logStage(`backup ${prefix} mulai`);
+  logStage(`backup ${prefix} mulai (jenis key: ${keyKind || 'tidak dicek'})`);
+  if (keyKind && keyKind !== 'service_role_jwt') {
+    logWarning(
+      `SUPABASE_SERVICE_ROLE_KEY jenis "${keyKind}", bukan legacy service_role JWT — ` +
+      'ekspor akun login kemungkinan gagal walau ekspor tabel bisa jalan.',
+    );
+  }
   // Tabel dan akun login diekspor bersamaan.
   const [{ tables, warnings }, auth] = await Promise.all([
     exportAllTables(supabase),
-    exportAuthUsers(supabase),
+    exportAuthUsers(supabase, { keyKind }),
   ]);
   if (auth.warning) warnings.push(auth.warning);
+  for (const w of warnings) logWarning(`${w.table}: ${w.error}`);
   const payload = {
     format: 'kr-backup-v1',
     createdAt: new Date().toISOString(),
@@ -519,11 +585,11 @@ export async function createBackup(supabase, config, prefix) {
 
 // Restore: upsert per PK, tanpa delete/truncate. Baris yang tidak ada di
 // backup dibiarkan apa adanya. Tabel di luar daftar / tanpa PK jelas dilewati.
-export async function restoreBackup(supabase, config, key) {
+export async function restoreBackup(supabase, config, key, { keyKind = null } = {}) {
   if (!isValidBackupKey(key)) throw new Error('Nama file backup tidak valid.');
 
   // 1) Backup pengaman kondisi saat ini WAJIB berhasil sebelum menyentuh data.
-  const safety = await createBackup(supabase, config, 'pre-restore');
+  const safety = await createBackup(supabase, config, 'pre-restore', { keyKind });
 
   // 2) Unduh & parse file yang akan direstore.
   const gz = await downloadBackup(config, key);

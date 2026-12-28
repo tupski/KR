@@ -49,6 +49,7 @@ const BackupRestore = () => {
   const [restoreTarget, setRestoreTarget] = useState(null);
   const [confirmText, setConfirmText] = useState('');
   const [restoreResult, setRestoreResult] = useState(null);
+  const [backupWarnings, setBackupWarnings] = useState([]);
 
   const fetchBackups = useCallback(async () => {
     try {
@@ -79,10 +80,21 @@ const BackupRestore = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Backup gagal.');
-      toast({
-        title: 'Backup selesai ✅',
-        description: `${data.key} (${formatSize(data.size)}) • ${data.authUserCount ?? 0} akun login ikut ter-backup`,
-      });
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      setBackupWarnings(warnings);
+      if (warnings.length > 0) {
+        toast({
+          title: 'Backup selesai dengan PERINGATAN ⚠️',
+          description: `${data.key} • ${data.authUserCount ?? 0} akun login. ` +
+            warnings.map((w) => `${w.table}: ${w.error}`).join(' | '),
+          variant: 'destructive',
+        });
+      } else {
+        toast({
+          title: 'Backup selesai ✅',
+          description: `${data.key} (${formatSize(data.size)}) • ${data.authUserCount ?? 0} akun login ikut ter-backup`,
+        });
+      }
       logActivityAsync('Backup Database Manual', `Backup manual dibuat: ${data.key}`);
       await fetchBackups();
     } catch (error) {
@@ -176,6 +188,20 @@ const BackupRestore = () => {
           Backup Sekarang
         </Button>
       </div>
+
+      {backupWarnings.length > 0 && (
+        <div className="flex items-start gap-3 p-4 bg-red-50 rounded-2xl border border-red-200">
+          <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
+          <div className="text-xs text-red-800 leading-relaxed">
+            <strong>Backup terakhir selesai dengan peringatan — ada data yang TIDAK ikut ter-backup:</strong>
+            <ul className="list-disc ml-4 mt-1 space-y-1">
+              {backupWarnings.map((w, i) => (
+                <li key={`${w.table}-${i}`}><strong>{w.table}</strong>: {w.error}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {configured === false && (
         <div className="flex items-start gap-3 p-4 bg-amber-50 rounded-2xl border border-amber-100">
