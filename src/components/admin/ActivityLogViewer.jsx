@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import PaginationControls from '@/components/PaginationControls';
 import { format } from 'date-fns';
 import { id } from 'date-fns/locale';
+import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
 
 const KNOWN_ACTIONS = [
   'Login', 'Logout', 'Input Transaksi', 'Edit Transaksi', 'Hapus Transaksi',
@@ -158,6 +159,10 @@ const ActivityLogViewer = () => {
     return () => clearTimeout(t);
   }, [searchTerm]);
 
+  const debouncedDateFrom = useDebouncedValue(dateFrom, 400);
+  const debouncedDateTo = useDebouncedValue(dateTo, 400);
+  const latestLogsRequest = useLatestRequest();
+
   // Cek apakah migration SQL sudah dijalankan (kolom device_id ada).
   useEffect(() => {
     (async () => {
@@ -188,6 +193,7 @@ const ActivityLogViewer = () => {
 
   const fetchLogs = useCallback(async () => {
     if (schemaReady === null) return;
+    const requestToken = latestLogsRequest.begin();
     setLoading(true);
     try {
       let query = supabase
@@ -195,8 +201,8 @@ const ActivityLogViewer = () => {
         .select('*', { count: 'exact' })
         .order('created_at', { ascending: false });
       if (actionFilter) query = query.eq('action', actionFilter);
-      if (dateFrom) query = query.gte('created_at', new Date(`${dateFrom}T00:00:00`).toISOString());
-      if (dateTo) query = query.lte('created_at', new Date(`${dateTo}T23:59:59`).toISOString());
+      if (debouncedDateFrom) query = query.gte('created_at', new Date(`${debouncedDateFrom}T00:00:00`).toISOString());
+      if (debouncedDateTo) query = query.lte('created_at', new Date(`${debouncedDateTo}T23:59:59`).toISOString());
       if (deviceFilter && schemaReady) query = query.eq('device_id', deviceFilter);
       if (debouncedSearch) {
         const term = debouncedSearch.replace(/[%_,()]/g, ' ').trim();
@@ -209,6 +215,7 @@ const ActivityLogViewer = () => {
       }
       const from = (page - 1) * pageSize;
       const { data, error, count } = await query.range(from, from + pageSize - 1);
+      if (!latestLogsRequest.isLatest(requestToken)) return;
       if (error) throw error;
       let rows = data || [];
       // Sebelum SQL: filter perangkat tidak bisa di server (info di metadata),
@@ -219,11 +226,11 @@ const ActivityLogViewer = () => {
       setLogs(rows);
       setTotal(count || 0);
     } catch (error) {
-      console.error(error);
+      if (latestLogsRequest.isLatest(requestToken)) console.error(error);
     } finally {
-      setLoading(false);
+      if (latestLogsRequest.isLatest(requestToken)) setLoading(false);
     }
-  }, [schemaReady, actionFilter, deviceFilter, dateFrom, dateTo, debouncedSearch, page, pageSize]);
+  }, [schemaReady, actionFilter, deviceFilter, debouncedDateFrom, debouncedDateTo, debouncedSearch, page, pageSize, latestLogsRequest]);
 
   useEffect(() => { fetchLogs(); }, [fetchLogs]);
 

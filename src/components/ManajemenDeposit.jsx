@@ -10,6 +10,7 @@ import { resolveStorageUrl } from '@/lib/storageUrl';
 import Select from 'react-select';
 import PaginationControls from '@/components/PaginationControls';
 import { Image as ImageIcon } from 'lucide-react';
+import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
 
 // Format date to local date string (YYYY-MM-DD)
 const formatDate = (d) => {
@@ -96,6 +97,14 @@ const ManajemenDeposit = () => {
     const t = setTimeout(() => setDebouncedSearch(searchName.trim()), 400);
     return () => clearTimeout(t);
   }, [searchName]);
+
+  // Debounce tanggal custom; daftar + ringkasan memakai nilai debounced
+  // yang sama supaya selalu sefilter. Guard terpisah per pasangan fetch.
+  const debouncedDateFrom = useDebouncedValue(dateFrom, 400);
+  const debouncedDateTo = useDebouncedValue(dateTo, 400);
+  const latestDepositsRequest = useLatestRequest();
+  const latestSummaryRequest = useLatestRequest();
+  const latestRoomsRequest = useLatestRequest();
 
   // Default tanggal per tab selama user belum memilih filter sendiri:
   // belum-kembali = semua (tanpa batas), sudah-kembali = 30 hari.
@@ -186,8 +195,8 @@ const ManajemenDeposit = () => {
     const dateCol = tabDeposit === 'belum' ? 'created_at' : 'deposit_returned_at';
     if (tabDeposit === 'belum') query = query.is('deposit_returned_at', null);
     else query = query.not('deposit_returned_at', 'is', null);
-    if (dateFrom) query = query.gte(dateCol, new Date(dateFrom + 'T00:00:00').toISOString());
-    if (dateTo) query = query.lte(dateCol, new Date(dateTo + 'T23:59:59').toISOString());
+    if (debouncedDateFrom) query = query.gte(dateCol, new Date(debouncedDateFrom + 'T00:00:00').toISOString());
+    if (debouncedDateTo) query = query.lte(dateCol, new Date(debouncedDateTo + 'T23:59:59').toISOString());
     if (debouncedSearch) {
       // Sanitasi karakter khusus PostgREST/ILIKE dari input user.
       const term = debouncedSearch.replace(/[%_,()\\]/g, ' ').trim();
@@ -200,9 +209,10 @@ const ManajemenDeposit = () => {
     if (selectedLocations.length > 0) query = query.in('apartment_location', selectedLocations);
     if (selectedRooms.length > 0) query = query.in('room_number', selectedRooms);
     return query;
-  }, [tabDeposit, dateFrom, dateTo, debouncedSearch, depositType, selectedLocations, selectedRooms]);
+  }, [tabDeposit, debouncedDateFrom, debouncedDateTo, debouncedSearch, depositType, selectedLocations, selectedRooms]);
 
   const loadDeposits = useCallback(async () => {
+    const requestToken = latestDepositsRequest.begin();
     setLoading(true);
     const sortCol = tabDeposit === 'belum' ? 'created_at' : 'deposit_returned_at';
     const from = (currentPage - 1) * itemsPerPage;
@@ -213,6 +223,7 @@ const ManajemenDeposit = () => {
       .order(sortCol, { ascending: sortOrder === 'terlama' })
       .order('id', { ascending: sortOrder === 'terlama' })
       .range(from, from + itemsPerPage - 1);
+    if (!latestDepositsRequest.isLatest(requestToken)) return;
     if (error) {
       toast({ title: 'Gagal memuat deposit', description: error.message, variant: 'destructive' });
     } else {
@@ -220,7 +231,7 @@ const ManajemenDeposit = () => {
       setTotalCount(typeof count === 'number' ? count : 0);
     }
     setLoading(false);
-  }, [buildDepositQuery, tabDeposit, sortOrder, currentPage, itemsPerPage]);
+  }, [buildDepositQuery, tabDeposit, sortOrder, currentPage, itemsPerPage, latestDepositsRequest]);
 
   useEffect(() => {
     loadDeposits();
@@ -229,6 +240,7 @@ const ManajemenDeposit = () => {
   // Ringkasan seluruh hasil filter: query ringan 3 kolom, diambil per
   // batch sampai habis. Tidak ikut berubah saat ganti halaman/urutan.
   const loadSummary = useCallback(async () => {
+    const requestToken = latestSummaryRequest.begin();
     let totalCash = 0;
     let totalTransfer = 0;
     let overdueCount = 0;
@@ -240,6 +252,7 @@ const ManajemenDeposit = () => {
         'deposit_cash, deposit_transfer, created_at',
         offset === 0
       ).range(offset, offset + SUMMARY_BATCH_SIZE - 1);
+      if (!latestSummaryRequest.isLatest(requestToken)) return;
       if (error) { truncated = true; break; }
       if (offset === 0 && typeof count === 'number') total = count;
       const rows = data || [];
@@ -261,7 +274,7 @@ const ManajemenDeposit = () => {
       overdueCount,
       truncated,
     });
-  }, [buildDepositQuery, tabDeposit]);
+  }, [buildDepositQuery, tabDeposit, latestSummaryRequest]);
 
   useEffect(() => {
     loadSummary();
@@ -278,20 +291,23 @@ const ManajemenDeposit = () => {
   // Load rooms when locations change
   useEffect(() => {
     if (selectedLocations.length === 0) {
+      latestRoomsRequest.invalidate();
       setRooms([]);
       setSelectedRooms([]);
       return;
     }
+    const requestToken = latestRoomsRequest.begin();
     const loaded = async () => {
       let query = supabase.from('nomor_kamar').select('name, lokasi');
       if (selectedLocations.length > 0) {
         query = query.in('lokasi', selectedLocations);
       }
       const { data } = await query.order('name');
+      if (!latestRoomsRequest.isLatest(requestToken)) return;
       setRooms(data || []);
     };
     loaded();
-  }, [selectedLocations]);
+  }, [selectedLocations, latestRoomsRequest]);
 
   // Available locations for multi-select
   const locationOptions = useMemo(() => {

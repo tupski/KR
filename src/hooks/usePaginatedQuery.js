@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/customSupabaseClient';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
 
 /**
  * Custom hook for server-side pagination using Supabase .range() queries.
@@ -31,7 +32,7 @@ export function usePaginatedQuery({
   const [error, setError] = useState(null);
   const [internalFilters, setInternalFilters] = useState(externalFilters || {});
 
-  const isMountedRef = useRef(true);
+  const latestRequest = useLatestRequest();
 
   // Use external filters when provided, sync to internal state
   const activeFilters = externalFilters !== undefined ? externalFilters : internalFilters;
@@ -55,7 +56,11 @@ export function usePaginatedQuery({
 
   // Fetch data — depends on serialized filters string, not object reference
   const fetchPage = useCallback(async () => {
-    if (!enabled || !table || !orderBy) return;
+    if (!enabled || !table || !orderBy) {
+      latestRequest.invalidate();
+      return;
+    }
+    const requestToken = latestRequest.begin();
 
     setIsLoading(true);
     setError(null);
@@ -106,7 +111,7 @@ export function usePaginatedQuery({
 
       const { data: fetchedData, count, error: queryError } = await query;
 
-      if (!isMountedRef.current) return;
+      if (!latestRequest.isLatest(requestToken)) return;
 
       if (queryError) {
         setError('Gagal memuat data. Silakan coba lagi.');
@@ -120,28 +125,20 @@ export function usePaginatedQuery({
         }
       }
     } catch (err) {
-      if (!isMountedRef.current) return;
+      if (!latestRequest.isLatest(requestToken)) return;
       setError('Gagal memuat data. Silakan coba lagi.');
     } finally {
-      if (isMountedRef.current) {
+      if (latestRequest.isLatest(requestToken)) {
         setIsLoading(false);
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table, select, pageSize, orderBy, ascending, activeFiltersJson, currentPage, enabled]);
+  }, [table, select, pageSize, orderBy, ascending, activeFiltersJson, currentPage, enabled, latestRequest]);
 
   // Fetch when dependencies change
   useEffect(() => {
     fetchPage();
   }, [fetchPage]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
 
   // Public API: change page size and reset to page 1
   const setPageSize = useCallback((size) => {

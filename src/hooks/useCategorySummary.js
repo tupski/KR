@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/customSupabaseClient';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
 
 /**
  * Hook untuk mengambil ringkasan kategori pengeluaran via Supabase RPC.
@@ -20,11 +21,14 @@ export function useCategorySummary(options = {}) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Use ref to track if component is still mounted
-  const mountedRef = useRef(true);
+  const latestRequest = useLatestRequest();
 
   const fetchCategorySummary = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled) {
+      latestRequest.invalidate();
+      return;
+    }
+    const requestToken = latestRequest.begin();
 
     setIsLoading(true);
     setError(null);
@@ -41,7 +45,7 @@ export function useCategorySummary(options = {}) {
       params
     );
 
-    if (!mountedRef.current) return;
+    if (!latestRequest.isLatest(requestToken)) return;
 
     if (rpcError) {
       setError('Gagal memuat ringkasan kategori. Silakan coba lagi.');
@@ -51,20 +55,12 @@ export function useCategorySummary(options = {}) {
     }
 
     setIsLoading(false);
-  }, [lokasi, kamar, startDate, endDate, enabled]);
+  }, [lokasi, kamar, startDate, endDate, enabled, latestRequest]);
 
   // Auto-refresh when filter parameters change
   useEffect(() => {
     fetchCategorySummary();
   }, [fetchCategorySummary]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const refresh = useCallback(() => {
     fetchCategorySummary();

@@ -20,6 +20,7 @@ import { supabase } from '@/lib/customSupabaseClient';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { calcEndAt, getActiveTransaction, formatTimeWIB, capitalizeWords } from '@/lib/roomUtils';
 import { fetchAllPages, getRoomReportRange } from '@/lib/roomReport';
+import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
 
 const INITIAL_VISIBLE_ROOMS = 8;
 const REPORT_PAGE_SIZE = 10;
@@ -348,6 +349,17 @@ const KetersediaanKamar = () => {
   const [reportExpensesByRoom, setReportExpensesByRoom] = useState({});
   const [reportPageByLocation, setReportPageByLocation] = useState({});
   const [selectedReportRoom, setSelectedReportRoom] = useState(null);
+  // Debounce pemicu tanggal/bulan: ubah mulai lalu selesai tidak
+  // menembakkan fetch rentang antara. Guard urutan menjaga hasil basi
+  // (termasuk dari realtime) tidak menimpa filter terbaru.
+  const debouncedReportMonth = useDebouncedValue(reportMonth, 400);
+  const debouncedReportStartDate = useDebouncedValue(reportStartDate, 400);
+  const debouncedReportEndDate = useDebouncedValue(reportEndDate, 400);
+  const reportFilterPending =
+    debouncedReportMonth !== reportMonth ||
+    debouncedReportStartDate !== reportStartDate ||
+    debouncedReportEndDate !== reportEndDate;
+  const latestReportRequest = useLatestRequest();
 
   const canCheckoutAll = isAdmin || isSuperAdmin;
   // Room report is a super-admin-only view. Admin and karyawan never see the
@@ -456,15 +468,16 @@ const KetersediaanKamar = () => {
   }, [debouncedFetchRoomStatus]);
 
   const loadRoomReport = useCallback(async () => {
+    const requestToken = latestReportRequest.begin();
     setReportLoading(true);
     // Batas eksplisit Asia/Jakarta. Sebelumnya tanggal awal pengeluaran
     // dihitung dari toISOString().slice(0, 10) (UTC) sehingga di WIB
     // mundur 1 hari dan pengeluaran hari sebelumnya ikut masuk.
     const { fromIso, toIso, fromDateOnly, toDateOnly } = getRoomReportRange({
       filterType: reportFilterType,
-      month: reportMonth,
-      startDate: reportStartDate,
-      endDate: reportEndDate,
+      month: debouncedReportMonth,
+      startDate: debouncedReportStartDate,
+      endDate: debouncedReportEndDate,
     });
 
     // Ambil per halaman sampai habis (order id stabil). Sebelumnya query
@@ -495,6 +508,8 @@ const KetersediaanKamar = () => {
         .range(offset, end)),
       supabase.from('user_location_assignments').select('location_name').eq('user_id', user?.id),
     ]);
+
+    if (!latestReportRequest.isLatest(requestToken)) return;
 
     if (roomsError || transError || expenseError || unitBillError) {
       toast({ title: 'Gagal memuat laporan kamar', description: (roomsError || transError || expenseError || unitBillError)?.message, variant: 'destructive' });
@@ -585,7 +600,7 @@ const KetersediaanKamar = () => {
     setReportExpensesByRoom(Object.fromEntries(expenseDetailMap));
     setReportPageByLocation({});
     setReportLoading(false);
-  }, [reportFilterType, reportMonth, reportStartDate, reportEndDate, user?.id, userRole]);
+  }, [reportFilterType, debouncedReportMonth, debouncedReportStartDate, debouncedReportEndDate, user?.id, userRole, latestReportRequest]);
 
   const reportLocations = useMemo(
     () => ['ALL', ...Object.keys(reportGroupedRooms).sort((a, b) => a.localeCompare(b))],
@@ -764,7 +779,7 @@ const KetersediaanKamar = () => {
               </div>
             </div>
 
-            {reportLoading ? (
+            {reportLoading || reportFilterPending ? (
               <p className="py-10 text-center text-slate-500">Memuat laporan kamar...</p>
             ) : Object.keys(reportGroupedRooms).length === 0 ? (
               <p className="py-10 text-center text-slate-500">Belum ada data kamar untuk laporan.</p>

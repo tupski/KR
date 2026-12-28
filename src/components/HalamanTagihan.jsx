@@ -18,6 +18,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { getDefaultDateRange } from '@/lib/dateUtils';
 import { formatRupiah } from '@/lib/formatRupiah';
 import CategoryDetailPopup from '@/components/CategoryDetailPopup';
+import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
 import {
   Dialog,
   DialogContent,
@@ -61,6 +62,7 @@ const HalamanTagihan = () => {
   const [activeMenu, setActiveMenu] = useState('bulanan');
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), 'yyyy-MM'));
   const [monthlySummary, setMonthlySummary] = useState({ pemasukan: 0, pengeluaran: 0, laba: 0 });
+  const latestSummaryRequest = useLatestRequest();
 
   // Admin hanya boleh melihat tagihan fee — paksa sub-menu 'fee' saat role resolves.
   useEffect(() => {
@@ -72,9 +74,11 @@ const HalamanTagihan = () => {
   const formatRupiah = (value) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(value || 0);
 
   const calculateSummary = useCallback(async () => {
+    const requestToken = latestSummaryRequest.begin();
     const { data, error } = await supabase.rpc('get_monthly_finance_summary', {
       p_year_month: selectedMonth,
     });
+    if (!latestSummaryRequest.isLatest(requestToken)) return;
     if (error) {
       console.error('Error fetching monthly finance summary:', error);
       return;
@@ -86,7 +90,7 @@ const HalamanTagihan = () => {
       pengeluaran: Number(row?.total_pengeluaran ?? 0),
       laba: Number(row?.keuntungan_bersih ?? 0),
     });
-  }, [selectedMonth]);
+  }, [selectedMonth, latestSummaryRequest]);
 
   const handleDataUpdate = () => {
     calculateSummary();
@@ -819,6 +823,7 @@ const TagihanFee = ({ onDataUpdate }) => {
   const [feeDateOrder, setFeeDateOrder] = useState('newest'); // 'newest' | 'oldest'
   const [activeFeeTab, setActiveFeeTab] = useState('aktif'); // 'aktif' | 'lunas'
   const feeHistorySectionRef = useRef(null);
+  const latestFeeRequest = useLatestRequest();
 
   // Memoize filters for paginated riwayat lunas query
   const paidFeesFilters = useMemo(() => ({
@@ -868,6 +873,7 @@ const TagihanFee = ({ onDataUpdate }) => {
     (feePreset === 'custom' && feeDateFrom !== feeDateTo);
 
   const loadData = useCallback(async () => {
+    const requestToken = latestFeeRequest.begin();
     const startTime = startOfDay(new Date(feeDateFrom));
     const endTimeExclusive = addDays(startOfDay(new Date(feeDateTo)), 1);
 
@@ -876,6 +882,7 @@ const TagihanFee = ({ onDataUpdate }) => {
       .select('id, marketing_name, marketing_fee, customer_name, apartment_location, checkin_at')
       .gte('checkin_at', startTime.toISOString())
       .lt('checkin_at', endTimeExclusive.toISOString());
+    if (!latestFeeRequest.isLatest(requestToken)) return;
     if (transError) console.error(transError);
 
     const txIds = (transactions || []).map((t) => t.id).filter((id) => id != null);
@@ -886,6 +893,7 @@ const TagihanFee = ({ onDataUpdate }) => {
         .from('tagihan_fee_lunas_items')
         .select('transaction_id, marketing_name')
         .in('transaction_id', txIds);
+      if (!latestFeeRequest.isLatest(requestToken)) return;
       if (paidItemsError) console.error(paidItemsError);
       paidTransactionIds = new Set((paidItems || []).map((p) => p.transaction_id));
     }
@@ -915,8 +923,9 @@ const TagihanFee = ({ onDataUpdate }) => {
     }, {});
 
     const unpaidFeeArray = Object.values(marketingSummary).filter(fee => fee.count > 0);
+    if (!latestFeeRequest.isLatest(requestToken)) return;
     setUnpaidFees(unpaidFeeArray);
-  }, [feeDateFrom, feeDateTo]);
+  }, [feeDateFrom, feeDateTo, latestFeeRequest]);
 
   const tagihanRealtimeDebounceRef = useRef(null);
   const debouncedLoadData = useCallback(() => {
@@ -1482,6 +1491,9 @@ const PengeluaranUnit = ({ onDataUpdate }) => {
   const [selectedKamar, setSelectedKamar] = useState('');
   const [startDate, setStartDate] = useState(() => getDefaultDateRange().startDate);
   const [endDate, setEndDate] = useState(() => getDefaultDateRange().endDate);
+  // Debounce tanggal: daftar + ringkasan memakai nilai yang sama.
+  const debouncedStartDate = useDebouncedValue(startDate, 400);
+  const debouncedEndDate = useDebouncedValue(endDate, 400);
   const [showLoadingTimeout, setShowLoadingTimeout] = useState(false);
   const [isRingkasanOpen, setIsRingkasanOpen] = useState(false);
 
@@ -1501,11 +1513,11 @@ const PengeluaranUnit = ({ onDataUpdate }) => {
   // Hanya tampilkan pengeluaran yang memiliki apartment_location (tidak null)
   const pengeluaranFilters = useMemo(() => ({
     apartment_location_not_null: { op: 'not_is_null', value: null, column: 'apartment_location' },
-    ...(startDate ? { tanggal_from: { op: 'gte', value: startDate, column: 'tanggal' } } : {}),
-    ...(endDate ? { tanggal_to: { op: 'lte', value: endDate, column: 'tanggal' } } : {}),
+    ...(debouncedStartDate ? { tanggal_from: { op: 'gte', value: debouncedStartDate, column: 'tanggal' } } : {}),
+    ...(debouncedEndDate ? { tanggal_to: { op: 'lte', value: debouncedEndDate, column: 'tanggal' } } : {}),
     ...(selectedLokasi ? { apartment_location: { op: 'eq', value: selectedLokasi } } : {}),
     ...(selectedKamar ? { room_number: { op: 'eq', value: selectedKamar } } : {}),
-  }), [startDate, endDate, selectedLokasi, selectedKamar]);
+  }), [debouncedStartDate, debouncedEndDate, selectedLokasi, selectedKamar]);
 
   // Server-side paginated query for detail list (Requirement 4.1, 4.2)
   const {
@@ -1537,8 +1549,8 @@ const PengeluaranUnit = ({ onDataUpdate }) => {
   } = useCategorySummary({
     lokasi: selectedLokasi || undefined,
     kamar: selectedKamar || undefined,
-    startDate: startDate || undefined,
-    endDate: endDate || undefined,
+    startDate: debouncedStartDate || undefined,
+    endDate: debouncedEndDate || undefined,
   });
 
   // Total from server-side summary (covers all pages in date range)
@@ -1584,10 +1596,10 @@ const PengeluaranUnit = ({ onDataUpdate }) => {
     () => ({
       lokasi: selectedLokasi || undefined,
       kamar: selectedKamar || undefined,
-      startDate: startDate || undefined,
-      endDate: endDate || undefined,
+      startDate: debouncedStartDate || undefined,
+      endDate: debouncedEndDate || undefined,
     }),
-    [selectedLokasi, selectedKamar, startDate, endDate]
+    [selectedLokasi, selectedKamar, debouncedStartDate, debouncedEndDate]
   );
 
   const handleCategoryClick = (cat) => {
@@ -1799,6 +1811,9 @@ const Pengeluaran = ({ onDataUpdate }) => {
   // Date filter state - default to current month using getDefaultDateRange
   const [startDate, setStartDate] = useState(() => getDefaultDateRange().startDate);
   const [endDate, setEndDate] = useState(() => getDefaultDateRange().endDate);
+  // Debounce tanggal: daftar + ringkasan memakai nilai yang sama.
+  const debouncedStartDate = useDebouncedValue(startDate, 400);
+  const debouncedEndDate = useDebouncedValue(endDate, 400);
 
   // Ringkasan Pengeluaran collapse state - default collapsed
   const [isRingkasanOpen, setIsRingkasanOpen] = useState(false);
@@ -1827,9 +1842,9 @@ const Pengeluaran = ({ onDataUpdate }) => {
 
   // Memoize filters for paginated query
   const pengeluaranFilters = useMemo(() => ({
-    ...(startDate ? { tanggal_from: { op: 'gte', value: startDate, column: 'tanggal' } } : {}),
-    ...(endDate ? { tanggal_to: { op: 'lte', value: endDate, column: 'tanggal' } } : {}),
-  }), [startDate, endDate]);
+    ...(debouncedStartDate ? { tanggal_from: { op: 'gte', value: debouncedStartDate, column: 'tanggal' } } : {}),
+    ...(debouncedEndDate ? { tanggal_to: { op: 'lte', value: debouncedEndDate, column: 'tanggal' } } : {}),
+  }), [debouncedStartDate, debouncedEndDate]);
 
   // Server-side paginated query
   const {
@@ -1859,8 +1874,8 @@ const Pengeluaran = ({ onDataUpdate }) => {
     error: categorySummaryError,
     refresh: refreshCategorySummary,
   } = useCategorySummary({
-    startDate: startDate || undefined,
-    endDate: endDate || undefined,
+    startDate: debouncedStartDate || undefined,
+    endDate: debouncedEndDate || undefined,
   });
 
   // Total from server-side summary (all pages in date range)
@@ -1871,8 +1886,8 @@ const Pengeluaran = ({ onDataUpdate }) => {
 
   // Snapshot filters for popup
   const popupFilters = useMemo(
-    () => ({ startDate: startDate || undefined, endDate: endDate || undefined }),
-    [startDate, endDate]
+    () => ({ startDate: debouncedStartDate || undefined, endDate: debouncedEndDate || undefined }),
+    [debouncedStartDate, debouncedEndDate]
   );
 
   const handleCategoryClick = (cat) => {
