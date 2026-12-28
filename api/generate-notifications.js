@@ -1,7 +1,7 @@
 /* eslint-env node */
 /* global process */
 import { createClient } from '@supabase/supabase-js';
-import { sendPushToAudience } from './send-push';
+import { sendPushToAudience } from './send-push.js'; // ekstensi wajib ESM Node; tanpa .js function crash saat load
 import { authorizeCron } from './_lib/cron-auth.js';
 
 function parsePositiveInt(value, fallback) {
