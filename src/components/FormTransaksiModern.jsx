@@ -312,24 +312,6 @@ const FormTransaksiModern = ({
     }
   };
 
-  const handleCreateMarketingKaryawan = async (value) => {
-    const trimmed = String(value || '').trim();
-    if (!trimmed) return;
-    const exists = refs.marketing.some((item) => item.name.toLowerCase() === trimmed.toLowerCase());
-    if (exists) {
-      handleChange('namaMarketing', trimmed);
-      return;
-    }
-    const { error } = await supabase.from('marketing_list').insert({ name: trimmed });
-    if (error) {
-      toast({ title: 'Gagal menambah marketing', description: error.message, variant: 'destructive' });
-      return;
-    }
-    setRefs((prev) => ({ ...prev, marketing: [...prev.marketing, { name: trimmed }] }));
-    handleChange('namaMarketing', trimmed);
-    toast({ title: 'Marketing baru ditambahkan', description: trimmed });
-  };
-
   const [ktpPreviewUrl, setKtpPreviewUrl] = useState(null);
   const [buktiPreviewUrl, setBuktiPreviewUrl] = useState(null);
 
@@ -601,7 +583,29 @@ const FormTransaksiModern = ({
   const renderMarketingSelector = () => {
     const label = requireMarketing ? 'Nama Marketing *' : 'Nama Marketing';
     const isKaryawanMode = effectiveRole === 'karyawan';
-    const onCreateOption = isKaryawanMode ? handleCreateMarketingKaryawan : (value) => handleCreateReference('namaMarketing', value);
+
+    // Master marketing hanya boleh diubah admin/super_admin (RLS
+    // marketing_list). Karyawan memilih dari daftar; nama baru
+    // ditambahkan admin supaya laporan fee tidak rusak nama ganda/salah.
+    if (isKaryawanMode) {
+      return (
+        <div>
+          <label className="mb-2 block text-sm font-medium text-slate-700">{label}</label>
+          <SelectComponent
+            styles={selectStyles}
+            menuPortalTarget={selectPortalTarget}
+            options={marketingOptions}
+            placeholder="Pilih marketing..."
+            value={marketingOptions.find((x) => x.value === formData.namaMarketing) || null}
+            onChange={(opt) => handleChange('namaMarketing', opt?.value || '')}
+            isClearable
+          />
+          <p className="mt-1.5 text-xs text-slate-500">
+            Nama marketing belum ada di daftar? Minta admin menambahkannya.
+          </p>
+        </div>
+      );
+    }
 
     return (
       <div>
@@ -613,7 +617,7 @@ const FormTransaksiModern = ({
           placeholder="Pilih marketing atau tambah baru..."
           value={marketingOptions.find((x) => x.value === formData.namaMarketing) || null}
           onChange={(opt) => handleChange('namaMarketing', opt?.value || '')}
-          onCreateOption={onCreateOption}
+          onCreateOption={(value) => handleCreateReference('namaMarketing', value)}
           isClearable
           formatCreateLabel={(inputValue) => `Tambah marketing: ${inputValue}`}
         />

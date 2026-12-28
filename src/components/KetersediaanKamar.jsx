@@ -147,9 +147,11 @@ const RoomDetailModal = ({ room, onClose, onCheckOut, canCheckout }) => {
                   </div>
                   <div className="text-xs">
                     <span className="text-slate-500">Komisi: </span>
-                    <span className={`font-semibold ${room.feePaid ? 'text-green-600' : 'text-amber-600'}`}>
-                      {room.tx.marketing_fee > 0 
-                        ? `${formatRupiah(room.tx.marketing_fee)} (${room.feePaid ? 'Sudah dibayar' : 'Belum dibayar'})`
+                    <span className={`font-semibold ${room.feePaid === null ? 'text-slate-700' : room.feePaid ? 'text-green-600' : 'text-amber-600'}`}>
+                      {room.tx.marketing_fee > 0
+                        ? (room.feePaid === null
+                            ? formatRupiah(room.tx.marketing_fee)
+                            : `${formatRupiah(room.tx.marketing_fee)} (${room.feePaid ? 'Sudah dibayar' : 'Belum dibayar'})`)
                         : 'Rp 0 (Tanpa komisi)'}
                     </span>
                   </div>
@@ -380,7 +382,11 @@ const KetersediaanKamar = () => {
       // feePaid di bawah hanya mencocokkan paid_at pada tanggal yang
       // sama dengan checkin transaksi aktif (maks. beberapa hari lalu),
       // jadi riwayat fee sepanjang masa tidak perlu ditarik.
-      supabase.from('tagihan_fee_lunas').select('marketing_name, paid_at').gte('paid_at', threeDaysAgo.toISOString()),
+      // Data fee hanya untuk admin/super_admin (RLS tagihan_fee_lunas);
+      // karyawan tidak meng-query-nya sama sekali, badge fee tidak tampil.
+      (isAdmin || isSuperAdmin)
+        ? supabase.from('tagihan_fee_lunas').select('marketing_name, paid_at').gte('paid_at', threeDaysAgo.toISOString())
+        : Promise.resolve({ data: [], error: null }),
       supabase.from('user_location_assignments').select('location_name').eq('user_id', user?.id)
     ]);
 
@@ -416,10 +422,14 @@ const KetersediaanKamar = () => {
           readyAt: endAt,
           customerName: activeTx.customer_name,
           checkInTime: new Date(activeTx.checkin_at || activeTx.created_at),
-          feePaid: (paidFees || []).some(pf => 
-            pf.marketing_name === activeTx.marketing_name && 
-            new Date(pf.paid_at).toDateString() === new Date(activeTx.checkin_at || activeTx.created_at).toDateString()
-          ),
+          // null = status fee tidak diketahui (karyawan tidak
+          // meng-query data fee); badge status tidak ditampilkan.
+          feePaid: (isAdmin || isSuperAdmin)
+            ? (paidFees || []).some(pf =>
+                pf.marketing_name === activeTx.marketing_name &&
+                new Date(pf.paid_at).toDateString() === new Date(activeTx.checkin_at || activeTx.created_at).toDateString()
+              )
+            : null,
         };
       }
       return { ...room, tx: null, transactionId: null, transactionUserId: null, status: 'tersedia', readyAt: null, customerName: null, checkInTime: null };
@@ -437,7 +447,7 @@ const KetersediaanKamar = () => {
 
     setGroupedRooms(grouped);
     setLoading(false);
-  }, []);
+  }, [isAdmin, isSuperAdmin, user?.id, userRole]);
 
   const kamarRealtimeDebounceRef = useRef(null);
   const debouncedFetchRoomStatus = useCallback(() => {
@@ -453,7 +463,7 @@ const KetersediaanKamar = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'nomor_kamar' }, debouncedFetchRoomStatus)
       .subscribe();
     return () => supabase.removeChannel(channel);
-  }, [debouncedFetchRoomStatus]);
+  }, [debouncedFetchRoomStatus, fetchRoomStatus]);
 
   const loadRoomReport = useCallback(async () => {
     setReportLoading(true);
