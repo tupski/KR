@@ -13,6 +13,8 @@ import {
   listBackups, restoreBackup,
 } from './_lib/backup.js';
 
+// 60 detik = batas maksimum function Vercel Hobby; ekspor diparalelkan
+// di api/_lib/backup.js supaya selesai jauh di bawah batas ini.
 export const config = { maxDuration: 60 };
 
 function getSupabaseConfig() {
