@@ -37,6 +37,32 @@
 BEGIN;
 
 -- ---------------------------------------------------------------
+-- 0) Helper role admin/super_admin.
+--    Definisi persis dari migration 20261229020000 (RLS keuangan).
+--    Disertakan di sini supaya migration ini mandiri: helper itu
+--    ternyata belum ada di production saat file ini pertama
+--    dijalankan (ERROR 42883, transaksi rollback). CREATE OR REPLACE
+--    idempotent — aman bila helper sudah ada, definisinya sama.
+-- ---------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.is_admin_or_super_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.user_roles ur
+    WHERE ur.user_id = auth.uid()
+      AND ur.role IN ('admin', 'super_admin')
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_admin_or_super_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_admin_or_super_admin() TO authenticated;
+
+-- ---------------------------------------------------------------
 -- 1) Kolom penanda edit di pengeluaran.
 -- ---------------------------------------------------------------
 ALTER TABLE public.pengeluaran
