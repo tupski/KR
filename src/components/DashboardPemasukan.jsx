@@ -5,7 +5,8 @@ import { toast } from '@/components/ui/use-toast';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { supabase } from '@/lib/customSupabaseClient';
-import { logActivityAsync } from '@/lib/activityLog';
+import { logActivity, logActivityAsync } from '@/lib/activityLog';
+import { groupEditHistoryByTransaction } from '@/lib/editTransaksi';
 import EditTransaksiModal from '@/components/EditTransaksiModal';
 import ManajemenDeposit from '@/components/ManajemenDeposit';
 import { addDays, addMonths, format, startOfDay, startOfMonth } from 'date-fns';
@@ -35,6 +36,12 @@ const DashboardPemasukan = () => {
   const [stats, setStats] = useState({ tunai: 0, transfer: 0, total: 0, jumlahTransaksi: 0, transaksiHariIni: 0 });
   const [lokasiOptions, setLokasiOptions] = useState(['Semua Lokasi']);
   const [editingTransaksi, setEditingTransaksi] = useState(null);
+  // Riwayat edit per transaksi untuk halaman yang tampil (label "✎ Diedit").
+  const [editHistoryByTx, setEditHistoryByTx] = useState({});
+  const [historyTransaksi, setHistoryTransaksi] = useState(null);
+  // Dinaikkan setelah edit tersimpan agar riwayat dimuat ulang walau
+  // daftar id di halaman tidak berubah (label langsung tampil).
+  const [editHistoryRefresh, setEditHistoryRefresh] = useState(0);
   const [showPinModal, setShowPinModal] = useState(false);
   const [pendingEdit, setPendingEdit] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -224,6 +231,33 @@ const DashboardPemasukan = () => {
     loadInitialData();
   }, [loadInitialData]);
 
+  // Label "✎ Diedit" + riwayat sebelum→sesudah dari activity_logs
+  // 'Edit Transaksi' (metadata transaction_id/before/after). Satu query
+  // untuk semua kartu di halaman yang tampil, bukan N+1 per kartu, dan
+  // tanpa migration. Bila RLS menolak baca (role tanpa akses log),
+  // label cukup tidak tampil — daftar transaksi tidak ikut gagal.
+  const transaksiIdsKey = transaksiList.map((t) => t.id).join(',');
+  useEffect(() => {
+    const ids = transaksiIdsKey ? transaksiIdsKey.split(',') : [];
+    if (ids.length === 0) {
+      setEditHistoryByTx({});
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from('activity_logs')
+        .select('id, user_name, role, details, metadata, created_at')
+        .eq('action', 'Edit Transaksi')
+        .or(ids.map((id) => `metadata->>transaction_id.eq.${id}`).join(','))
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (cancelled) return;
+      setEditHistoryByTx(error ? {} : groupEditHistoryByTransaction(data || []));
+    })();
+    return () => { cancelled = true; };
+  }, [transaksiIdsKey, editHistoryRefresh]);
+
   const realtimeDebounceRef = useRef(null);
   const debouncedRefreshDashboard = useCallback(() => {
     if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
@@ -320,12 +354,13 @@ const DashboardPemasukan = () => {
   };
 
   const handleSaveEdit = async (updatedTransaksi) => {
-    // Hanya field yang ada di tabel transactions
+    // Hanya field transaksi yang boleh diubah lewat form edit
+    // (lihat EDITABLE_TRANSACTION_FIELDS di lib/editTransaksi).
     const ALLOWED_FIELDS = [
       'customer_name', 'apartment_location', 'room_number', 'marketing_name',
       'rental_duration', 'shift', 'input_by', 'cash_amount', 'transfer_amount',
       'transfer_to', 'marketing_fee', 'deposit_cash', 'deposit_transfer',
-      'ktp_image_url', 'transfer_proof_url', 'checkin_at', 'checkout_at', 'user_id', 'created_at',
+      'ktp_image_url', 'transfer_proof_url', 'checkin_at', 'checkout_at',
     ];
 
     const updateData = Object.fromEntries(
@@ -345,7 +380,7 @@ const DashboardPemasukan = () => {
 
     if (error) {
       toast({ title: 'Gagal menyimpan', description: error.message, variant: 'destructive' });
-      return;
+      return false;
     }
 
     if (count === 0) {
@@ -355,15 +390,31 @@ const DashboardPemasukan = () => {
         description: 'Akses ditolak oleh kebijakan database. Jalankan SQL migration untuk mengizinkan admin mengedit semua transaksi.',
         variant: 'destructive',
       });
-      return;
+      return false;
     }
 
     toast({ title: 'Transaksi diperbarui ✅' });
-    logActivityAsync('Edit Transaksi',
+    // WAJIB: edit transaksi check-in selalu dicatat di log aktivitas
+    // dengan metadata transaction_id + before/after — metadata inilah
+    // yang menghidupi label "✎ Diedit" dan popup riwayat di kartu
+    // Laporan, jadi jangan dihapus/diubah bentuknya. Di-await (bukan
+    // fire-and-forget) agar log sudah tercatat sebelum daftar dimuat
+    // ulang dan label langsung tampil; kegagalan log tidak membatalkan
+    // simpan, tapi dilaporkan ke user.
+    const { error: logError } = await logActivity('Edit Transaksi',
       `Customer: ${updateData.customer_name || editingTransaksi?.customer_name || '-'}, Lokasi: ${updateData.apartment_location || editingTransaksi?.apartment_location || '-'} - ${updateData.room_number || editingTransaksi?.room_number || '-'}`,
       { transaction_id: updatedTransaksi.id, before: editingTransaksi, after: updateData });
+    if (logError) {
+      toast({
+        title: 'Transaksi tersimpan, log aktivitas gagal dicatat',
+        description: logError.message,
+        variant: 'destructive',
+      });
+    }
     setEditingTransaksi(null);
+    setEditHistoryRefresh((n) => n + 1);
     loadTransaksi(currentPage);
+    return true;
   };
 
   const handleShare = async (transaksi) => {
@@ -504,8 +555,45 @@ Diinput oleh: ${transaksi.input_by || '-'} (Shift: ${transaksi.shift || '-'})`;
           <PinInput onComplete={handlePinComplete} />
         </DialogContent>
       </Dialog>
+      <Dialog open={Boolean(historyTransaksi)} onOpenChange={(open) => { if (!open) setHistoryTransaksi(null); }}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Riwayat Edit Transaksi</DialogTitle>
+            <DialogDescription>
+              {historyTransaksi
+                ? `${capitalizeWords(historyTransaksi.customer_name)} — ${historyTransaksi.apartment_location} kamar ${historyTransaksi.room_number}`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            {(historyTransaksi ? editHistoryByTx[historyTransaksi.id] || [] : []).map((entry) => (
+              <div key={entry.id} className="rounded-2xl border bg-slate-50 p-3">
+                <p className="text-xs font-semibold text-slate-800">
+                  {formatWhatsappDateTime(entry.createdAt)} · oleh {entry.editedBy}
+                </p>
+                {entry.diffs.length > 0 ? (
+                  <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                    {entry.diffs.map((diff) => (
+                      <li key={diff.field}>
+                        <span className="font-semibold">{diff.label}:</span>{' '}
+                        <span className="text-red-600 line-through">{diff.before}</span>
+                        {' → '}
+                        <span className="font-semibold text-green-700">{diff.after}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-600">
+                    {entry.details || 'Tidak ada field yang berubah pada edit ini.'}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
       {editingTransaksi && (
-        <EditTransaksiModal transaksi={editingTransaksi} onClose={() => setEditingTransaksi(null)} onSave={handleSaveEdit} />
+        <EditTransaksiModal key={editingTransaksi.id} transaksi={editingTransaksi} onClose={() => setEditingTransaksi(null)} onSave={handleSaveEdit} />
       )}
 
       <div className="min-h-screen p-4 pb-28 pt-6">
@@ -622,7 +710,19 @@ Diinput oleh: ${transaksi.input_by || '-'} (Shift: ${transaksi.shift || '-'})`;
                   {paginatedTransaksi.map((transaksi) => (
                     <div key={transaksi.id} className="rounded-2xl border bg-white/70 p-4">
                       <div className="mb-3 flex items-start justify-between gap-2">
-                        <h3 className="font-bold text-gray-800">{capitalizeWords(transaksi.customer_name)}</h3>
+                        <div>
+                          <h3 className="font-bold text-gray-800">{capitalizeWords(transaksi.customer_name)}</h3>
+                          {(editHistoryByTx[transaksi.id]?.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => setHistoryTransaksi(transaksi)}
+                              className="mt-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800 hover:bg-amber-200"
+                              title="Lihat riwayat perubahan transaksi ini"
+                            >
+                              ✎ Diedit{editHistoryByTx[transaksi.id].length > 1 ? ` (${editHistoryByTx[transaksi.id].length}×)` : ''}
+                            </button>
+                          )}
+                        </div>
                         <p className="text-right text-base font-extrabold text-orange-600 sm:text-lg">{formatRupiah((transaksi.cash_amount || 0) + (transaksi.transfer_amount || 0))}</p>
                       </div>
                       <div className="mb-3 space-y-1 border-y py-2 text-xs text-gray-700">
