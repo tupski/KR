@@ -20,6 +20,7 @@ import { formatRupiah } from '@/lib/formatRupiah';
 import CategoryDetailPopup from '@/components/CategoryDetailPopup';
 import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
 import { buildPengeluaranSearchOrFilter, normalizePengeluaranSearch } from '@/lib/pengeluaranSearch';
+import { buildEditedLabel, buildHistoryChangeRows, diffPengeluaran, formatEditDateTimeWib } from '@/lib/pengeluaranEdit';
 import {
   Dialog,
   DialogContent,
@@ -1808,6 +1809,13 @@ const Pengeluaran = ({ onDataUpdate }) => {
   const { user } = useAuth();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Record yang sedang diedit (null = form Catat Pengeluaran baru).
+  const [editingExpense, setEditingExpense] = useState(null);
+  // Popup Riwayat Edit: record terpilih + entri riwayatnya.
+  const [historyExpense, setHistoryExpense] = useState(null);
+  const [historyEntries, setHistoryEntries] = useState([]);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
 
   // Date filter state - default to current month using getDefaultDateRange
   const [startDate, setStartDate] = useState(() => getDefaultDateRange().startDate);
@@ -1957,21 +1965,130 @@ const Pengeluaran = ({ onDataUpdate }) => {
 
   const filteredKamarOptions = newExpense.apartment_location ? kamarOptions.filter(k => k.lokasi === newExpense.apartment_location) : [];
 
+  const resetExpenseForm = () => {
+    setEditingExpense(null);
+    setNewExpense({
+      nama_pengeluaran: '',
+      jumlah: '',
+      tanggal: format(new Date(), 'yyyy-MM-dd'),
+      keterangan: '',
+      category: '',
+      customCategory: '',
+      apartment_location: '',
+      room_number: ''
+    });
+  };
+
+  // Form yang sama seperti Catat Pengeluaran, terisi data lama.
+  const openEditForm = (expense) => {
+    const category = expense.category || '';
+    // Kategori lama yang tidak ada di daftar pilihan dipertahankan lewat
+    // jalur "Kategori Baru" supaya tidak hilang saat disimpan.
+    const isKnownCategory = !category || categories.includes(category);
+    setEditingExpense(expense);
+    setNewExpense({
+      nama_pengeluaran: expense.nama_pengeluaran || '',
+      jumlah: expense.jumlah != null ? new Intl.NumberFormat('id-ID').format(expense.jumlah) : '',
+      tanggal: expense.tanggal ? String(expense.tanggal).slice(0, 10) : format(new Date(), 'yyyy-MM-dd'),
+      keterangan: expense.keterangan || '',
+      category: isKnownCategory ? category : 'custom',
+      customCategory: isKnownCategory ? '' : category,
+      apartment_location: expense.apartment_location || '',
+      room_number: expense.room_number || ''
+    });
+    setIsFormOpen(true);
+  };
+
+  const openHistory = async (expense) => {
+    setHistoryExpense(expense);
+    setHistoryEntries([]);
+    setHistoryError(null);
+    setIsHistoryLoading(true);
+    const { data, error } = await supabase
+      .from('pengeluaran_edit_history')
+      .select('*')
+      .eq('pengeluaran_id', expense.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (error) {
+      setHistoryError(error.message);
+    } else {
+      setHistoryEntries(data || []);
+    }
+    setIsHistoryLoading(false);
+  };
+
   const handleAddExpense = async () => {
     if (!newExpense.nama_pengeluaran || !newExpense.jumlah || !newExpense.tanggal) {
       toast({ title: "Data tidak lengkap!", variant: "destructive" });
       return;
     }
-    setIsSubmitting(true);
-
     // Determine final category
     const finalCategory = newExpense.category === 'custom' ? newExpense.customCategory : newExpense.category;
+
+    // Edit tanpa perubahan tidak dihitung/dicatat (server juga menjaga
+    // hal yang sama di RPC), jadi berhenti sebelum menyentuh database.
+    if (editingExpense) {
+      const localDiff = diffPengeluaran(editingExpense, {
+        nama_pengeluaran: newExpense.nama_pengeluaran,
+        jumlah: deformatRupiah(newExpense.jumlah),
+        tanggal: newExpense.tanggal,
+        keterangan: newExpense.keterangan || null,
+        category: finalCategory || null,
+        apartment_location: newExpense.apartment_location || null,
+        room_number: newExpense.room_number || null,
+      });
+      if (!localDiff.hasChanges) {
+        toast({ title: "Tidak ada perubahan", description: "Data sama seperti sebelumnya, edit tidak dicatat." });
+        setIsFormOpen(false);
+        resetExpenseForm();
+        return;
+      }
+    }
+
+    setIsSubmitting(true);
 
     // If custom category, add to categories table
     if (newExpense.category === 'custom' && newExpense.customCategory) {
       await supabase.from('pengeluaran_categories').insert({ name: newExpense.customCategory }).then(() => {
         setCategories(prev => [...prev, newExpense.customCategory]);
       });
+    }
+
+    // Edit: update record yang sama per id lewat RPC atomik (update +
+    // riwayat sebelum/sesudah + penanda diedit satu transaksi).
+    if (editingExpense) {
+      const { data, error } = await supabase.rpc('update_pengeluaran_with_history', {
+        p_id: editingExpense.id,
+        p_nama_pengeluaran: newExpense.nama_pengeluaran,
+        p_jumlah: Number(deformatRupiah(newExpense.jumlah)),
+        p_tanggal: newExpense.tanggal,
+        p_keterangan: newExpense.keterangan || null,
+        p_category: finalCategory || null,
+        p_apartment_location: newExpense.apartment_location || null,
+        p_room_number: newExpense.room_number || null,
+      });
+      if (error) {
+        toast({ title: "Gagal mengedit pengeluaran", description: error.message, variant: "destructive" });
+      } else if (!data?.changed) {
+        toast({ title: "Tidak ada perubahan", description: "Data sama seperti sebelumnya, edit tidak dicatat." });
+        setIsFormOpen(false);
+        resetExpenseForm();
+      } else {
+        // Wajib tercatat juga di log aktivitas (bukan hanya tabel
+        // riwayat), dengan metadata before/after dari server.
+        logActivityAsync('Edit Pengeluaran',
+          `${newExpense.nama_pengeluaran}: Rp${deformatRupiah(newExpense.jumlah).toLocaleString('id-ID')}`,
+          { pengeluaran_id: editingExpense.id, before: data.before, after: data.after, changed_fields: data.changed_fields, edit_count: data.edit_count });
+        toast({ title: "✅ Pengeluaran berhasil diedit!" });
+        setIsFormOpen(false);
+        resetExpenseForm();
+        refreshExpenses();
+        refreshCategorySummary();
+        onDataUpdate();
+      }
+      setIsSubmitting(false);
+      return;
     }
 
     const { error } = await supabase.from('pengeluaran').insert({
@@ -2089,14 +2206,14 @@ const Pengeluaran = ({ onDataUpdate }) => {
         locations={lokasiOptions}
       />
 
-      <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
+      <Dialog open={isFormOpen} onOpenChange={(open) => { setIsFormOpen(open); if (!open) resetExpenseForm(); }}>
         <DialogTrigger asChild>
-          <Button className="w-full bg-gradient-to-r from-orange-400 to-red-500 text-white font-bold py-6 text-base rounded-2xl shadow-lg">
+          <Button onClick={resetExpenseForm} className="w-full bg-gradient-to-r from-orange-400 to-red-500 text-white font-bold py-6 text-base rounded-2xl shadow-lg">
             <PlusCircle className="mr-2 h-5 w-5" /> Catat Pengeluaran
           </Button>
         </DialogTrigger>
         <DialogContent className="bg-white max-h-[90vh] overflow-y-auto">
-          <DialogHeader><DialogTitle>Form Pengeluaran Baru</DialogTitle><DialogDescription>Masukkan detail pengeluaran untuk dicatat ke sistem.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editingExpense ? 'Edit Pengeluaran' : 'Form Pengeluaran Baru'}</DialogTitle><DialogDescription>{editingExpense ? 'Ubah detail pengeluaran; perubahan tercatat di riwayat edit dan log aktivitas.' : 'Masukkan detail pengeluaran untuk dicatat ke sistem.'}</DialogDescription></DialogHeader>
           <div className="space-y-4 py-4">
             {/* Kategori */}
             <div>
@@ -2131,7 +2248,7 @@ const Pengeluaran = ({ onDataUpdate }) => {
             <input type="date" value={newExpense.tanggal} onChange={(e) => handleInputChange('tanggal', e.target.value)} className="w-full px-4 py-3 rounded-xl border-2 text-gray-900" />
             <textarea placeholder="Keterangan (opsional)" value={newExpense.keterangan} onChange={(e) => handleInputChange('keterangan', e.target.value)} className="w-full px-4 py-3 rounded-xl border-2 text-gray-900 h-24" />
           </div>
-          <DialogFooter><Button onClick={handleAddExpense} disabled={isSubmitting} className="w-full bg-red-500 hover:bg-red-600">{isSubmitting ? 'Menyimpan...' : 'Simpan'}</Button></DialogFooter>
+          <DialogFooter><Button onClick={handleAddExpense} disabled={isSubmitting} className="w-full bg-red-500 hover:bg-red-600">{isSubmitting ? 'Menyimpan...' : editingExpense ? 'Simpan Perubahan' : 'Simpan'}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -2273,12 +2390,15 @@ const Pengeluaran = ({ onDataUpdate }) => {
         {!isLoading && expenses.length > 0 && (
           expenses.map(expense => (
             <motion.div key={expense.id} layout className="bg-white/50 p-4 rounded-2xl shadow-sm border relative">
-              <AlertDialog>
-                <AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="absolute top-2 right-2 h-7 w-7 text-red-500"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger>
-                <AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Pengeluaran?</AlertDialogTitle><AlertDialogDescription>Data pengeluaran ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(expense.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
-              </AlertDialog>
+              <div className="absolute top-2 right-2 flex gap-1">
+                <Button size="icon" variant="ghost" aria-label={`Edit ${expense.nama_pengeluaran}`} title="Edit pengeluaran" onClick={() => openEditForm(expense)} className="h-7 w-7 text-blue-600"><Pencil className="w-4 h-4" /></Button>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild><Button size="icon" variant="ghost" aria-label={`Hapus ${expense.nama_pengeluaran}`} className="h-7 w-7 text-red-500"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger>
+                  <AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Pengeluaran?</AlertDialogTitle><AlertDialogDescription>{expense.nama_pengeluaran} — {formatRupiahLocal(expense.jumlah)} — {format(new Date(expense.tanggal), 'dd MMMM yyyy', { locale: idLocale })}. Data pengeluaran ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(expense.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+                </AlertDialog>
+              </div>
               <div className="flex justify-between items-start">
-                <div className="pr-8">
+                <div className="pr-16">
                   <h3 className="font-bold text-gray-900">{expense.nama_pengeluaran}</h3>
                   <div className="flex flex-wrap gap-1 mt-1">
                     {expense.category && <span className="inline-block px-2 py-0.5 bg-blue-100 text-blue-800 text-xs rounded-full">{expense.category}</span>}
@@ -2288,6 +2408,11 @@ const Pengeluaran = ({ onDataUpdate }) => {
                 <p className="font-bold text-red-600 whitespace-nowrap">{formatRupiahLocal(expense.jumlah)}</p>
               </div>
               <p className="text-xs text-gray-500 mt-1">{format(new Date(expense.tanggal), 'dd MMMM yyyy', { locale: idLocale })}</p>
+              {buildEditedLabel(expense) && (
+                <button type="button" onClick={() => openHistory(expense)} title="Lihat riwayat edit" className="text-xs text-amber-700 hover:text-amber-900 hover:underline mt-1">
+                  {buildEditedLabel(expense)}
+                </button>
+              )}
               {expense.keterangan && <p className="text-sm text-gray-700 mt-2 border-t pt-2">{expense.keterangan}</p>}
             </motion.div>
           ))
@@ -2303,6 +2428,54 @@ const Pengeluaran = ({ onDataUpdate }) => {
           onPageSizeChange={setPageSize}
         />
       </div>
+
+      {/* Popup Riwayat Edit: garis waktu edit terbaru di atas */}
+      <Dialog open={!!historyExpense} onOpenChange={(open) => { if (!open) setHistoryExpense(null); }}>
+        <DialogContent className="bg-white max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Riwayat Edit</DialogTitle>
+            <DialogDescription>{historyExpense?.nama_pengeluaran} — {historyExpense ? formatRupiahLocal(historyExpense.jumlah) : ''}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            {isHistoryLoading && (
+              <div className="flex justify-center py-6"><Spinner className="w-6 h-6 text-blue-500" /></div>
+            )}
+            {!isHistoryLoading && historyError && (
+              <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>Gagal memuat riwayat edit: {historyError}</span>
+              </div>
+            )}
+            {!isHistoryLoading && !historyError && historyEntries.length === 0 && (
+              <p className="text-center text-sm text-gray-500 py-4">Belum ada riwayat edit untuk pengeluaran ini.</p>
+            )}
+            {!isHistoryLoading && !historyError && historyEntries.map((entry) => (
+              <div key={entry.id} className="border-l-2 border-amber-300 pl-3 space-y-1">
+                <p className="text-sm font-semibold text-gray-900">
+                  Diedit oleh {entry.edited_by_name || 'Tidak diketahui'}
+                  <span className="block text-xs font-normal text-gray-500">{formatEditDateTimeWib(entry.created_at)}</span>
+                </p>
+                {buildHistoryChangeRows(entry).map((row) => (
+                  <p key={row.field} className="text-sm text-gray-700">
+                    <span className="font-medium">{row.label}:</span>{' '}
+                    <span className="text-gray-400 line-through">{row.before}</span>
+                    {' → '}
+                    <span className="font-semibold text-gray-900">{row.after}</span>
+                  </p>
+                ))}
+              </div>
+            ))}
+            {!isHistoryLoading && !historyError && historyExpense?.created_at && (
+              <div className="border-l-2 border-gray-200 pl-3">
+                <p className="text-sm font-semibold text-gray-700">
+                  Dicatat pertama kali
+                  <span className="block text-xs font-normal text-gray-500">{formatEditDateTimeWib(historyExpense.created_at)}</span>
+                </p>
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Category detail popup */}
       <CategoryDetailPopup
