@@ -11,7 +11,7 @@ import { useLatestRequest } from '@/hooks/useLatestRequest';
  * @param {number} [options.pageSize=10] - Items per page
  * @param {string} options.orderBy - Column to order by
  * @param {boolean} [options.ascending=false] - Sort direction
- * @param {Record<string, { op: 'eq'|'gte'|'lte'|'is', value: any, column?: string }>} [options.filters] - Filter conditions (key is used as column name unless explicit `column` property is provided)
+ * @param {Record<string, { op: 'eq'|'gte'|'lte'|'is'|'or', value: any, column?: string }>} [options.filters] - Filter conditions (key is used as column name unless explicit `column` property is provided). Op 'or' takes a raw PostgREST or() string as value (column ignored).
  * @param {boolean} [options.enabled=true] - Whether to fetch data
  * @returns {object} Paginated query result
  */
@@ -98,6 +98,10 @@ export function usePaginatedQuery({
                 break;
               case 'not_is_null':
                 query = query.not(column, 'is', null);
+                break;
+              case 'or':
+                // value = string filter or() PostgREST yang sudah disanitasi pemanggil
+                if (typeof value === 'string' && value) query = query.or(value);
                 break;
               default:
                 break;
