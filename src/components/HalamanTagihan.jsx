@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FileText, PlusCircle, Calendar, CheckCircle, History, ChevronDown, ChevronRight, Eye, Share2, Trash2, Coins, Search, Download, Building2, DoorOpen, Tag, AlertCircle, Pencil, Repeat } from 'lucide-react';
+import { FileText, PlusCircle, Calendar, CheckCircle, History, ChevronDown, ChevronRight, Eye, Share2, Trash2, Coins, Search, X, Download, Building2, DoorOpen, Tag, AlertCircle, Pencil, Repeat } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
@@ -19,6 +19,7 @@ import { getDefaultDateRange } from '@/lib/dateUtils';
 import { formatRupiah } from '@/lib/formatRupiah';
 import CategoryDetailPopup from '@/components/CategoryDetailPopup';
 import { useLatestRequest, useDebouncedValue } from '@/hooks/useLatestRequest';
+import { buildPengeluaranSearchOrFilter, normalizePengeluaranSearch } from '@/lib/pengeluaranSearch';
 import {
   Dialog,
   DialogContent,
@@ -1815,6 +1816,11 @@ const Pengeluaran = ({ onDataUpdate }) => {
   const debouncedStartDate = useDebouncedValue(startDate, 400);
   const debouncedEndDate = useDebouncedValue(endDate, 400);
 
+  // Pencarian kata kunci: daftar + ringkasan memakai nilai debounce yang sama.
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const debouncedSearchKeyword = useDebouncedValue(searchKeyword, 400);
+  const normalizedSearchKeyword = normalizePengeluaranSearch(debouncedSearchKeyword);
+
   // Ringkasan Pengeluaran collapse state - default collapsed
   const [isRingkasanOpen, setIsRingkasanOpen] = useState(false);
 
@@ -1841,10 +1847,14 @@ const Pengeluaran = ({ onDataUpdate }) => {
   const [showExportModal, setShowExportModal] = useState(false);
 
   // Memoize filters for paginated query
-  const pengeluaranFilters = useMemo(() => ({
-    ...(debouncedStartDate ? { tanggal_from: { op: 'gte', value: debouncedStartDate, column: 'tanggal' } } : {}),
-    ...(debouncedEndDate ? { tanggal_to: { op: 'lte', value: debouncedEndDate, column: 'tanggal' } } : {}),
-  }), [debouncedStartDate, debouncedEndDate]);
+  const pengeluaranFilters = useMemo(() => {
+    const searchOrFilter = buildPengeluaranSearchOrFilter(normalizedSearchKeyword);
+    return {
+      ...(debouncedStartDate ? { tanggal_from: { op: 'gte', value: debouncedStartDate, column: 'tanggal' } } : {}),
+      ...(debouncedEndDate ? { tanggal_to: { op: 'lte', value: debouncedEndDate, column: 'tanggal' } } : {}),
+      ...(searchOrFilter ? { pencarian: { op: 'or', value: searchOrFilter } } : {}),
+    };
+  }, [debouncedStartDate, debouncedEndDate, normalizedSearchKeyword]);
 
   // Server-side paginated query
   const {
@@ -1876,6 +1886,7 @@ const Pengeluaran = ({ onDataUpdate }) => {
   } = useCategorySummary({
     startDate: debouncedStartDate || undefined,
     endDate: debouncedEndDate || undefined,
+    search: normalizedSearchKeyword || undefined,
   });
 
   // Total from server-side summary (all pages in date range)
@@ -1886,8 +1897,12 @@ const Pengeluaran = ({ onDataUpdate }) => {
 
   // Snapshot filters for popup
   const popupFilters = useMemo(
-    () => ({ startDate: debouncedStartDate || undefined, endDate: debouncedEndDate || undefined }),
-    [debouncedStartDate, debouncedEndDate]
+    () => ({
+      startDate: debouncedStartDate || undefined,
+      endDate: debouncedEndDate || undefined,
+      search: normalizedSearchKeyword || undefined,
+    }),
+    [debouncedStartDate, debouncedEndDate, normalizedSearchKeyword]
   );
 
   const handleCategoryClick = (cat) => {
@@ -2128,6 +2143,27 @@ const Pengeluaran = ({ onDataUpdate }) => {
             <Download className="w-4 h-4 mr-1" /> Export
           </Button>
         </div>
+        <div className="relative w-full">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+          <input
+            type="text"
+            value={searchKeyword}
+            onChange={(e) => setSearchKeyword(e.target.value)}
+            placeholder="Cari nama pengeluaran, kategori, unit, atau keterangan..."
+            aria-label="Cari pengeluaran"
+            className="w-full pl-9 pr-9 py-2.5 rounded-xl border-2 text-gray-900"
+          />
+          {searchKeyword && (
+            <button
+              type="button"
+              onClick={() => setSearchKeyword('')}
+              aria-label="Hapus kata kunci pencarian"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="relative">
             <label className="absolute -top-2 left-3 bg-white/10 px-1 text-xs text-gray-600">Dari Tanggal</label>
@@ -2225,7 +2261,11 @@ const Pengeluaran = ({ onDataUpdate }) => {
         {!isLoading && expenses.length === 0 && !queryError && (
           <div className="text-center py-8">
             <Coins className="w-10 h-10 text-gray-300 mx-auto mb-2" />
-            <p className="text-gray-500">Tidak ada data untuk filter ini</p>
+            <p className="text-gray-500">
+              {normalizedSearchKeyword
+                ? `Tidak ada pengeluaran yang cocok dengan "${normalizedSearchKeyword}" di range tanggal ini`
+                : 'Tidak ada data untuk filter ini'}
+            </p>
           </div>
         )}
 

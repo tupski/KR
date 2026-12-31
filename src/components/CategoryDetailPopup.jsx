@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/spinner';
 import PaginationControls from '@/components/PaginationControls';
 import usePaginatedQuery from '@/hooks/usePaginatedQuery';
 import { formatRupiah } from '@/lib/formatRupiah';
+import { buildPengeluaranSearchOrFilter } from '@/lib/pengeluaranSearch';
 
 const PAGE_SIZE = 10;
 const LAINNYA_LABEL = 'Lainnya';
@@ -31,7 +32,7 @@ const LAINNYA_LABEL = 'Lainnya';
  *   onOpenChange  : (open: boolean) => void - controlled change handler
  *   category      : string  - category name (use "Lainnya" for null/empty)
  *   totalAmount   : number  - total amount across all pages, displayed in header
- *   filters       : { lokasi?, kamar?, startDate?, endDate? } - parent filters
+ *   filters       : { lokasi?, kamar?, startDate?, endDate?, search? } - parent filters
  *
  * Validates: Requirements 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8
  */
@@ -43,7 +44,7 @@ const CategoryDetailPopup = ({
     totalAmount = 0,
     filters = {},
 }) => {
-    const { lokasi, kamar, startDate, endDate } = filters || {};
+    const { lokasi, kamar, startDate, endDate, search } = filters || {};
     // category is the raw DB value (may be null for "Lainnya")
     // label is the display name
     const isLainnya = category === 'Lainnya' || category === null || category === undefined || String(category).trim() === '';
@@ -61,6 +62,8 @@ const CategoryDetailPopup = ({
         if (endDate) {
             next.tanggal_to = { op: 'lte', value: endDate, column: 'tanggal' };
         }
+        const searchOrFilter = buildPengeluaranSearchOrFilter(search);
+        if (searchOrFilter) next.pencarian = { op: 'or', value: searchOrFilter };
         if (isLainnya) {
             // null/empty category rows
             next.category = { op: 'is', value: null };
@@ -68,7 +71,7 @@ const CategoryDetailPopup = ({
             next.category = { op: 'eq', value: category };
         }
         return next;
-    }, [lokasi, kamar, startDate, endDate, category, isLainnya]);
+    }, [lokasi, kamar, startDate, endDate, search, category, isLainnya]);
 
     const {
         data: expenses,

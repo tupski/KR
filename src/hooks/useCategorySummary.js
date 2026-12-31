@@ -11,11 +11,12 @@ import { useLatestRequest } from '@/hooks/useLatestRequest';
  * @param {string} [options.kamar] - Filter nomor kamar
  * @param {string} [options.startDate] - Filter tanggal mulai (format: YYYY-MM-DD)
  * @param {string} [options.endDate] - Filter tanggal akhir (format: YYYY-MM-DD)
+ * @param {string} [options.search] - Kata kunci pencarian (nama/keterangan/kategori/lokasi/unit/nominal)
  * @param {boolean} [options.enabled=true] - Apakah hook aktif melakukan fetch
  * @returns {{ data: Array, isLoading: boolean, error: string|null, refresh: () => void }}
  */
 export function useCategorySummary(options = {}) {
-  const { lokasi, kamar, startDate, endDate, enabled = true } = options;
+  const { lokasi, kamar, startDate, endDate, search, enabled = true } = options;
 
   const [data, setData] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -38,6 +39,9 @@ export function useCategorySummary(options = {}) {
       p_kamar: kamar || null,
       p_start_date: startDate || null,
       p_end_date: endDate || null,
+      // p_search hanya dikirim saat ada kata kunci, supaya ringkasan tanpa
+      // pencarian tetap jalan sebelum migration pencarian dijalankan.
+      ...(search ? { p_search: search } : {}),
     };
 
     const { data: rpcData, error: rpcError } = await supabase.rpc(
@@ -55,7 +59,7 @@ export function useCategorySummary(options = {}) {
     }
 
     setIsLoading(false);
-  }, [lokasi, kamar, startDate, endDate, enabled, latestRequest]);
+  }, [lokasi, kamar, startDate, endDate, search, enabled, latestRequest]);
 
   // Auto-refresh when filter parameters change
   useEffect(() => {
