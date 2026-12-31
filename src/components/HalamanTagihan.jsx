@@ -599,19 +599,19 @@ const TagihanBulanan = ({ onDataUpdate }) => {
               const statusLabel = isOverdue ? `Terlambat ${Math.abs(tagihan.diffDays)} hari` : isDueToday ? 'Tempo hari ini' : `${tagihan.diffDays} hari lagi`;
               return (
                 <motion.div key={tagihan.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="bg-white/50 p-4 rounded-2xl shadow-sm border relative">
-                  <div className="absolute top-2 right-2 flex items-center gap-1">
+                  <div className="absolute top-2 right-2 flex items-center gap-1.5">
                     <Button
                       size="icon"
                       variant="ghost"
-                      className="h-7 w-7 text-blue-600 hover:bg-blue-50"
+                      className="h-9 w-9 text-blue-600 hover:bg-blue-50"
                       onClick={() => openEditDialog(tagihan)}
                       aria-label="Edit tagihan"
                     >
                       <Pencil className="w-4 h-4" />
                     </Button>
-                    <AlertDialog><AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="h-7 w-7 text-red-500" aria-label="Hapus tagihan"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Tagihan?</AlertDialogTitle><AlertDialogDescription>Tindakan ini tidak bisa dibatalkan.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(tagihan.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+                    <AlertDialog><AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="h-9 w-9 text-red-500 hover:bg-red-50" aria-label="Hapus tagihan"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Tagihan?</AlertDialogTitle><AlertDialogDescription>Tindakan ini tidak bisa dibatalkan.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(tagihan.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
                   </div>
-                  <h3 className="font-bold text-gray-900 pr-20">{tagihan.apartment_location} - Kamar {tagihan.room_number}</h3>
+                  <h3 className="font-bold text-gray-900 pr-24">{tagihan.apartment_location} - Kamar {tagihan.room_number}</h3>
                   <p className="text-lg font-bold text-blue-600">{formatRupiah(tagihan.amount)}</p>
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <div className={`text-xs font-bold px-2 py-1 rounded-full ${statusClasses} inline-block`}>
@@ -695,8 +695,8 @@ const TagihanBulanan = ({ onDataUpdate }) => {
           )}
           {!paidQuery.isLoading && paidList.map(item => (
             <motion.div key={item.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="bg-white/50 p-4 rounded-2xl relative">
-              <AlertDialog><AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="absolute top-2 right-2 h-7 w-7 text-red-500"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Riwayat?</AlertDialogTitle><AlertDialogDescription>Data riwayat lunas ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(item.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
-              <p className="font-bold text-gray-900">{item.apartment_location} - {item.room_number}</p>
+              <AlertDialog><AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="absolute top-2 right-2 h-9 w-9 text-red-500 hover:bg-red-50"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Riwayat?</AlertDialogTitle><AlertDialogDescription>Data riwayat lunas ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(item.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+              <p className="font-bold text-gray-900 pr-12">{item.apartment_location} - {item.room_number}</p>
               <p className="text-blue-700 font-semibold">{formatRupiah(item.amount)}</p>
               <p className="text-xs text-gray-500">Lunas: {formatLunasDateTimeWib(item.paid_at)}</p>
               <div className="flex justify-between items-center mt-2">
@@ -1342,8 +1342,8 @@ const TagihanFee = ({ onDataUpdate }) => {
             <>
               {paidFees.map(item => (
                 <motion.div key={item.id} layout className="bg-white/50 border p-4 rounded-2xl relative">
-                  <AlertDialog><AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="absolute top-2 right-2 h-7 w-7 text-red-500"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Riwayat?</AlertDialogTitle><AlertDialogDescription>Riwayat fee lunas ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(item.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
-                  <p className="font-bold text-lg text-gray-900">{item.marketing_name}</p>
+                  <AlertDialog><AlertDialogTrigger asChild><Button size="icon" variant="ghost" className="absolute top-2 right-2 h-9 w-9 text-red-500 hover:bg-red-50"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Riwayat?</AlertDialogTitle><AlertDialogDescription>Riwayat fee lunas ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(item.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+                  <p className="font-bold text-lg text-gray-900 pr-12">{item.marketing_name}</p>
                   <p className="text-blue-700 font-semibold">{formatRupiah(item.total_fee)} ({item.customer_count} CS)</p>
                   <p className="text-xs text-gray-500">Lunas: {formatLunasDateTimeWib(item.paid_at)}</p>
                   <div className="flex gap-2 items-center mt-2">
@@ -2389,23 +2389,25 @@ const Pengeluaran = ({ onDataUpdate }) => {
         {/* Expense list */}
         {!isLoading && expenses.length > 0 && (
           expenses.map(expense => (
-            <motion.div key={expense.id} layout className="bg-white/50 p-4 rounded-2xl shadow-sm border relative">
-              <div className="absolute top-2 right-2 flex gap-1">
-                <Button size="icon" variant="ghost" aria-label={`Edit ${expense.nama_pengeluaran}`} title="Edit pengeluaran" onClick={() => openEditForm(expense)} className="h-7 w-7 text-blue-600"><Pencil className="w-4 h-4" /></Button>
-                <AlertDialog>
-                  <AlertDialogTrigger asChild><Button size="icon" variant="ghost" aria-label={`Hapus ${expense.nama_pengeluaran}`} className="h-7 w-7 text-red-500"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger>
-                  <AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Pengeluaran?</AlertDialogTitle><AlertDialogDescription>{expense.nama_pengeluaran} — {formatRupiahLocal(expense.jumlah)} — {format(new Date(expense.tanggal), 'dd MMMM yyyy', { locale: idLocale })}. Data pengeluaran ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(expense.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
-                </AlertDialog>
-              </div>
-              <div className="flex justify-between items-start">
-                <div className="pr-16">
-                  <h3 className="font-bold text-gray-900">{expense.nama_pengeluaran}</h3>
+            <motion.div key={expense.id} layout className="bg-white/50 p-4 rounded-2xl shadow-sm border">
+              <div className="flex justify-between items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-bold text-gray-900 break-words">{expense.nama_pengeluaran}</h3>
                   <div className="flex flex-wrap gap-1 mt-1">
                     {expense.category && <span className="inline-block px-2 py-0.5 bg-blue-100 text-blue-800 text-xs rounded-full">{expense.category}</span>}
                     {expense.apartment_location && <span className="inline-block px-2 py-0.5 bg-green-100 text-green-800 text-xs rounded-full">{expense.apartment_location}{expense.room_number ? ` - ${expense.room_number}` : ''}</span>}
                   </div>
                 </div>
-                <p className="font-bold text-red-600 whitespace-nowrap">{formatRupiahLocal(expense.jumlah)}</p>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <div className="flex items-center gap-1.5">
+                    <Button size="icon" variant="ghost" aria-label={`Edit ${expense.nama_pengeluaran}`} title="Edit pengeluaran" onClick={() => openEditForm(expense)} className="h-9 w-9 text-blue-600 hover:bg-blue-50"><Pencil className="w-4 h-4" /></Button>
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild><Button size="icon" variant="ghost" aria-label={`Hapus ${expense.nama_pengeluaran}`} title="Hapus pengeluaran" className="h-9 w-9 text-red-500 hover:bg-red-50"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger>
+                      <AlertDialogContent className="bg-white"><AlertDialogHeader><AlertDialogTitle>Hapus Pengeluaran?</AlertDialogTitle><AlertDialogDescription>{expense.nama_pengeluaran} — {formatRupiahLocal(expense.jumlah)} — {format(new Date(expense.tanggal), 'dd MMMM yyyy', { locale: idLocale })}. Data pengeluaran ini akan dihapus permanen.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Batal</AlertDialogCancel><AlertDialogAction onClick={() => handleDelete(expense.id)} className="bg-red-600">Hapus</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+                    </AlertDialog>
+                  </div>
+                  <p className="font-bold text-red-600 whitespace-nowrap">{formatRupiahLocal(expense.jumlah)}</p>
+                </div>
               </div>
               <p className="text-xs text-gray-500 mt-1">{format(new Date(expense.tanggal), 'dd MMMM yyyy', { locale: idLocale })}</p>
               {buildEditedLabel(expense) && (
