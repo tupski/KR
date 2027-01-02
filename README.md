@@ -50,6 +50,8 @@ Gunakan project Supabase dan Blob khusus development/staging untuk pengujian. Ja
 | `BLOB_READ_WRITE_TOKEN` | Token Vercel Blob; server-only |
 | `VERCEL_BLOB_STORE_ID` / `VERCEL_BLOB_BASE_URL` | Konfigurasi store untuk proxy Blob |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` | Cloudflare R2 untuk backup database; server-only |
+| `STORAGE_PROVIDER` | Tujuan upload file: `vercel_blob` (default) atau `r2`; server-only |
+| `R2_FILES_ACCOUNT_ID` / `R2_FILES_ACCESS_KEY_ID` / `R2_FILES_SECRET_ACCESS_KEY` / `R2_FILES_BUCKET` | Cloudflare R2 bucket `kr-files` untuk file transaksi (akun terpisah dari backup); server-only |
 | `CRON_SECRET` | Secret endpoint cron auto-backup; server-only |
 
 Supabase URL dan publishable key juga dapat dikonfigurasi lewat alias server `SUPABASE_URL` dan `SUPABASE_ANON_KEY`. Lihat [`.env.example`](.env.example) sebagai titik awal; jangan commit file `.env`, token, atau kredensial akun. Semua variabel berprefix `VITE_` dapat terekspos dalam bundle frontend.

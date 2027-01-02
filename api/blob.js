@@ -1,6 +1,7 @@
 /* eslint-env node */
 /* global process, Buffer */
 import { createClient } from '@supabase/supabase-js';
+import { getFilesR2Config, getFileFromR2 } from './_lib/r2-files.js';
 
 // ── Sprint 1 / C-2: proxy Blob privat kini WAJIB autentikasi + otorisasi ────
 //
@@ -243,7 +244,35 @@ try {
       }
     }
 
-    // ── 4) Ambil file dari Blob ─────────────────────────────────────
+    // ── 4) Ambil file: R2 dulu, fallback Blob (dual-read migrasi) ───
+    // Objek yang sudah termigrasi/terupload ke R2 dilayani dari R2.
+    // 404/error R2 -> lanjut ke Blob, supaya file lama yang belum
+    // ter-backfill tetap tampil selama masa transisi (zero downtime).
+    // Auth + otorisasi kepemilikan di atas tidak berubah sama sekali.
+    const sendUpstream = async (upstream) => {
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const data = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', contentType);
+      // Caching: objek privat TIDAK boleh di-cache publik.
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(data);
+    };
+
+    const filesConfig = getFilesR2Config();
+    if (filesConfig.configured) {
+      try {
+        const r2Upstream = await getFileFromR2(filesConfig, parsed.pathname);
+        if (r2Upstream.ok) {
+          return sendUpstream(r2Upstream);
+        }
+        console.warn(`[blob-fallback] pathname=${parsed.pathname} r2Status=${r2Upstream.status} lanjut ke Blob`);
+      } catch (r2Error) {
+        console.warn(`[blob-fallback] pathname=${parsed.pathname} r2Error=${r2Error?.message || 'unknown'} lanjut ke Blob`);
+      }
+    }
+
+    // ── 5) Fallback: ambil file dari Blob ───────────────────────────
     const token2 = process.env.BLOB_READ_WRITE_TOKEN;
     const baseUrlFromEnvRaw = process.env.VERCEL_BLOB_BASE_URL;
     const storeId = process.env.VERCEL_BLOB_STORE_ID;
@@ -282,13 +311,7 @@ try {
       return res.status(upstream.status === 404 ? 404 : 502).json({ error: 'Gagal mengambil file privat.' });
     }
 
-    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-    const data = Buffer.from(await upstream.arrayBuffer());
-    res.setHeader('Content-Type', contentType);
-    // Caching: objek privat TIDAK boleh di-cache publik.
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    return res.status(200).send(data);
+    return sendUpstream(upstream);
   } catch (error) {
     return res.status(500).json({ error: error?.message || 'Terjadi kesalahan saat membaca file Blob.' });
   }

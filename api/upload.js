@@ -3,6 +3,7 @@
 import { put } from '@vercel/blob';
 import { createClient } from '@supabase/supabase-js';
 import { randomBytes } from 'crypto';
+import { getFilesR2Config, putFileToR2, storageProvider } from './_lib/r2-files.js';
 
 // ── Konfigurasi keamanan upload (Sprint 1 / H-1) ────────────────────────────
 // Folder yang diizinkan + siapa yang boleh mengunggah ke folder itu.
@@ -148,6 +149,36 @@ export default async function handler(req, res) {
   const safeName = sanitizeFileName(rawName, contentType);
   const pathname = `${folder}/${safeName}`;
 
+  const proxyUrl = `/api/blob?pathname=${encodeURIComponent(pathname)}`;
+
+  // Migrasi Blob -> R2 (zero downtime): tujuan upload dipilih env
+  // STORAGE_PROVIDER. Default tetap Vercel Blob; flip ke "r2" hanya di jam
+  // sepi setelah dual-read + backfill terbukti. Rollback = kembalikan env.
+  // Di R2 objek selalu privat (bucket tanpa akses publik), dibaca lewat
+  // proxy /api/blob yang sama, jadi nilai yang disimpan ke DB tidak berubah.
+  if (storageProvider() === 'r2') {
+    const filesConfig = getFilesR2Config();
+    if (!filesConfig.configured) {
+      return res.status(500).json({
+        error: `Konfigurasi R2 files belum lengkap (${filesConfig.missing.join(', ')}).`,
+      });
+    }
+    try {
+      await putFileToR2(filesConfig, pathname, body, contentType);
+      return res.status(200).json({
+        url: proxyUrl,
+        proxyUrl,
+        pathname,
+        access: 'private',
+        provider: 'r2',
+      });
+    } catch (error) {
+      return res.status(500).json({
+        error: error?.message || 'Gagal upload file ke Cloudflare R2.',
+      });
+    }
+  }
+
   const requestedAccess = (process.env.BLOB_OBJECT_ACCESS || '').toLowerCase();
   const access = requestedAccess === 'public' ? 'public' : 'private';
 
@@ -158,13 +189,14 @@ export default async function handler(req, res) {
       contentType,
     });
 
-    const proxyUrl = `/api/blob?pathname=${encodeURIComponent(blob.pathname)}`;
+    const blobProxyUrl = `/api/blob?pathname=${encodeURIComponent(blob.pathname)}`;
     return res.status(200).json({
-      url: access === 'private' ? proxyUrl : blob.url,
+      url: access === 'private' ? blobProxyUrl : blob.url,
       blobUrl: blob.url,
-      proxyUrl,
+      proxyUrl: blobProxyUrl,
       pathname: blob.pathname,
       access,
+      provider: 'vercel_blob',
     });
   } catch (error) {
     return res.status(500).json({
