@@ -307,8 +307,36 @@ const FormTransaksiModern = ({
         setFormData((prev) => ({ ...prev, namaMarketing: trimmed }));
         return;
       }
+      if (field === 'input_by') {
+        // Input Oleh hanya tampil untuk admin/super_admin, selaras
+        // policy insert karyawan_list (admin/super_admin). Nama yang
+        // sudah ada (beda kapitalisasi) dipilih apa adanya, bukan
+        // diduplikat — kolom name unik.
+        const existing = refs.karyawan.find(
+          (item) => item.name.toLowerCase() === trimmed.toLowerCase()
+        );
+        if (existing) {
+          setFormData((prev) => ({ ...prev, input_by: existing.name }));
+          return;
+        }
+        const { error } = await supabase.from('karyawan_list').insert({ name: trimmed });
+        if (error) throw error;
+        setRefs((prev) => ({
+          ...prev,
+          karyawan: [...prev.karyawan, { name: trimmed }].sort((a, b) =>
+            a.name.localeCompare(b.name)
+          ),
+        }));
+        setFormData((prev) => ({ ...prev, input_by: trimmed }));
+        toast({ title: 'Karyawan baru ditambahkan', description: trimmed });
+        return;
+      }
     } catch (error) {
-      toast({ title: 'Gagal menambahkan data', description: error.message, variant: 'destructive' });
+      toast({
+        title: field === 'input_by' ? 'Gagal menambahkan karyawan' : 'Gagal menambahkan data',
+        description: error.message,
+        variant: 'destructive',
+      });
     }
   };
 
@@ -795,14 +823,16 @@ const FormTransaksiModern = ({
               {(effectiveRole === 'admin' || effectiveRole === 'super_admin') && (
                 <div>
                   <label className="mb-2 block text-sm font-medium text-slate-700">Input Oleh</label>
-                  <Select
+                  <CreatableSelectComponent
                     styles={selectStyles}
                     menuPortalTarget={selectPortalTarget}
                     options={karyawanOptions}
-                    placeholder="Pilih karyawan atau ketik nama..."
+                    placeholder="Pilih karyawan atau tambah baru..."
                     value={karyawanOptions.find((x) => x.value === formData.input_by) || null}
                     onChange={(opt) => handleChange('input_by', opt?.value || '')}
+                    onCreateOption={(value) => handleCreateReference('input_by', value)}
                     isClearable
+                    formatCreateLabel={(inputValue) => `Tambah karyawan: ${inputValue}`}
                   />
                   {formData.input_by && (
                     <div className="mt-2 flex gap-3">
