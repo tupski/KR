@@ -223,6 +223,35 @@ const EditTransaksiModal = ({ transaksi, onClose, onSave }) => {
     }
   };
 
+  // Sama seperti form input baru: nama Input Oleh baru bisa ditambah
+  // admin/super_admin (policy insert karyawan_list), nama yang sudah
+  // ada beda kapitalisasi dipilih apa adanya, bukan diduplikat.
+  const handleCreateKaryawan = async (value) => {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return;
+    try {
+      const existing = refs.karyawan.find(
+        (item) => item.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (existing) {
+        set('input_by', existing.name);
+        return;
+      }
+      const { error } = await supabase.from('karyawan_list').insert({ name: trimmed });
+      if (error) throw error;
+      setRefs((prev) => ({
+        ...prev,
+        karyawan: [...prev.karyawan, { name: trimmed }].sort((a, b) =>
+          a.name.localeCompare(b.name)
+        ),
+      }));
+      set('input_by', trimmed);
+      toast({ title: 'Karyawan baru ditambahkan', description: trimmed });
+    } catch (error) {
+      toast({ title: 'Gagal menambahkan karyawan', description: error.message, variant: 'destructive' });
+    }
+  };
+
   // Jadwal dianggap berubah hanya bila check-in (presisi menit) atau
   // pilihan durasi berbeda dari awal; memilih ulang nilai yang sama
   // tidak memicu hitung ulang checkout.
@@ -450,6 +479,7 @@ const EditTransaksiModal = ({ transaksi, onClose, onSave }) => {
 
   const durationOptions = formData.rental_type === 'PER_MALAM' ? OVERNIGHT_DURATION_OPTIONS : TRANSIT_DURATION_OPTIONS;
   const MarketingSelect = canCreateMarketing ? CreatableSelect : Select;
+  const KaryawanSelect = canCreateMarketing ? CreatableSelect : Select;
 
   const moneyField = (field, label) => (
     <div>
@@ -609,14 +639,16 @@ const EditTransaksiModal = ({ transaksi, onClose, onSave }) => {
               </div>
               <div>
                 <FieldLabel changed={changed.input_by}>Diinput oleh</FieldLabel>
-                <Select
+                <KaryawanSelect
                   styles={selectStyles(changed.input_by)}
                   menuPortalTarget={selectPortalTarget}
                   options={karyawanOptions}
-                  placeholder="Pilih karyawan..."
+                  placeholder={canCreateMarketing ? 'Pilih karyawan atau tambah baru...' : 'Pilih karyawan...'}
                   value={karyawanOptions.find((x) => x.value === formData.input_by) || null}
                   onChange={(opt) => set('input_by', opt?.value || '')}
+                  onCreateOption={canCreateMarketing ? handleCreateKaryawan : undefined}
                   isClearable
+                  formatCreateLabel={(inputValue) => `Tambah karyawan: ${inputValue}`}
                 />
               </div>
             </div>
